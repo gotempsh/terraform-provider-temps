@@ -270,11 +270,27 @@ func (r *monitorResource) Update(ctx context.Context, req resource.UpdateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// Temps from 2026-12-03 fails a PATCH that changes the interval and the
+	// accepted statuses together (both reset the next check time), so the
+	// statuses go in a request of their own.
+	first, second := upd, client.UpdateMonitorRequest{}
+	if first.CheckIntervalSeconds != nil && first.AcceptedStatuses != nil {
+		first.AcceptedStatuses, second.AcceptedStatuses = nil, upd.AcceptedStatuses
+	}
 	var m *client.Monitor
-	if upd == (client.UpdateMonitorRequest{}) {
+	if first == (client.UpdateMonitorRequest{}) {
 		m, err = r.client.GetMonitor(ctx, id)
 	} else {
-		m, err = r.client.UpdateMonitor(ctx, id, upd)
+		m, err = r.client.UpdateMonitor(ctx, id, first)
+	}
+	if err == nil && second != (client.UpdateMonitorRequest{}) {
+		var after *client.Monitor
+		if after, err = r.client.UpdateMonitor(ctx, id, second); err != nil {
+			// Keep what the first request changed.
+			state.fromAPI(m)
+			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		}
+		m = after
 	}
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to update Temps monitor "+formatID(id), err, monitorPermissions)

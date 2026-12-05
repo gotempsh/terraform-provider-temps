@@ -1045,6 +1045,12 @@ func (f *fakeTemps) routes() http.Handler {
 			problem(w, 400, "Validation Error", "at least one field is required")
 			return
 		}
+		// Temps from 2026-12-03 sets next_check_at twice in one statement
+		// when both change.
+		if f.monitorRelease == "" && req.CheckIntervalSeconds != nil && req.AcceptedStatuses != nil {
+			problem(w, 500, "Internal Server Error", `Database error while updating the monitor: multiple assignments to same column "next_check_at"`)
+			return
+		}
 		if req.Name != nil {
 			m.Name = strings.TrimSpace(*req.Name)
 		}
