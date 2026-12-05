@@ -100,7 +100,12 @@ type gfield struct {
 	// Subset (kJSON): the server fills in defaults; keep the configured
 	// document while every configured key still has the configured value.
 	Subset bool
-	OneOf  []string
+	// SubsetCanon (with Subset) rewrites the configured document the way
+	// the spec's Normalize rewrites the server's (dropping values that mean
+	// "not set") before the two are compared, so a configured default the
+	// server leaves out still counts as matching.
+	SubsetCanon func(map[string]any)
+	OneOf       []string
 	// Default for an optional string, bool, int or string list ([]string)
 	// left out of configuration. Matching the server's own default makes
 	// removing the attribute restore it, on endpoints that leave an absent
@@ -905,7 +910,7 @@ func fromJSON(f *gfield, raw any, prior attr.Value) (attr.Value, error) {
 			return bad()
 		}
 		p, _ := prior.(types.String)
-		if known(p) && f.Subset && jsonSubset(p.ValueString(), string(b)) {
+		if known(p) && f.Subset && jsonSubsetCanon(p.ValueString(), string(b), f.SubsetCanon) {
 			return p, nil
 		}
 		return jsonValue(p, b), nil
@@ -941,9 +946,18 @@ func kindName(k fieldKind) string {
 // jsonSubset reports whether every key of the configured document has the
 // same value in the server's (which may hold more keys).
 func jsonSubset(configured, server string) bool {
+	return jsonSubsetCanon(configured, server, nil)
+}
+
+// jsonSubsetCanon is jsonSubset after canon (when set) has rewritten the
+// configured document, if it is an object.
+func jsonSubsetCanon(configured, server string, canon func(map[string]any)) bool {
 	var a, b any
 	if json.Unmarshal([]byte(configured), &a) != nil || json.Unmarshal([]byte(server), &b) != nil {
 		return false
+	}
+	if m, ok := a.(map[string]any); ok && canon != nil {
+		canon(m)
 	}
 	return subsetOf(a, b)
 }

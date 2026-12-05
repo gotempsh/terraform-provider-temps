@@ -321,7 +321,7 @@ var logSavedSearchSpec = &gspec{
 		{Name: "project_id", Kind: kInt, Required: true, Path: true, Desc: "ID of the project."},
 		{Name: "name", Kind: kString, Required: true, Desc: "Name of the search, unique within the project."},
 		{Name: "description", Kind: kString, Clearable: true, ClearWith: "", Desc: "What the search is for."},
-		{Name: "query", Kind: kJSON, Optional: true, Default: "{}", Subset: true,
+		{Name: "query", Kind: kJSON, Optional: true, Default: "{}", Subset: true, SubsetCanon: dropUnsetLogFilters,
 			Desc: "The filters: `jsonencode({ levels = [\"ERROR\"], text = \"timeout\", envs = [\"production\"], attrs = " +
 				"[\"http.status_code>499\"] })`, with levels among `TRACE`, `DEBUG`, `INFO`, `WARN` and `ERROR`. Also `source` (`collected`, `application` or `service`), `services`, " +
 				"`external_service_ids`, `container_ids`, `node_ids` and `deploy_id`. Empty matches every log line of the " +
@@ -336,18 +336,24 @@ var logSavedSearchSpec = &gspec{
 	// Unset filters come back as null or empty lists; drop them so an
 	// imported search matches the configured query.
 	Normalize: func(obj map[string]any) {
-		q, ok := obj["query"].(map[string]any)
-		if !ok {
-			return
-		}
-		for k, v := range q {
-			if l, isList := v.([]any); v == nil || (isList && len(l) == 0) || (k == "source" && v == "collected") {
-				delete(q, k)
-			}
+		if q, ok := obj["query"].(map[string]any); ok {
+			dropUnsetLogFilters(q)
 		}
 	},
 	Create: gop{Method: http.MethodPost, Path: "/projects/{project_id}/logs/saved-searches"},
 	Read:   gop{Path: "/projects/{project_id}/logs/saved-searches/{id}"},
 	Update: gop{Method: http.MethodPatch, Path: "/projects/{project_id}/logs/saved-searches/{id}"},
 	Delete: gop{Method: http.MethodDelete, Path: "/projects/{project_id}/logs/saved-searches/{id}"},
+}
+
+// dropUnsetLogFilters removes the saved-search filters that mean "not set":
+// null, an empty list, and `source = "collected"` (Temps' default). It is
+// applied to both the server's query and the configured one, so writing a
+// default explicitly matches a server that leaves it out.
+func dropUnsetLogFilters(q map[string]any) {
+	for k, v := range q {
+		if l, isList := v.([]any); v == nil || (isList && len(l) == 0) || (k == "source" && v == "collected") {
+			delete(q, k)
+		}
+	}
 }

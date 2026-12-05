@@ -195,6 +195,14 @@ func TestUnitLogSavedSearch(t *testing.T) {
 			ExpectError: regexp.MustCompile(`value must be one of`),
 		},
 		{Config: searchConfig(f, `query = jsonencode({ levels = ["ERROR"] })`), PlanOnly: true},
+		{
+			// Temps leaves out a filter set to its default (source
+			// "collected") or to an empty list; writing one explicitly
+			// still applies cleanly and plans nothing afterwards.
+			Config:           searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check:            sameID(searchAddr, &id),
+		},
 	}, emptyCheck("saved searches", func() (n int) { f.with(func() { n = len(f.sync.searches) }); return }))
 }
 
