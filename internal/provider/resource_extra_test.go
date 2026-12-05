@@ -420,6 +420,7 @@ func ipAccessSteps(h *harness) []resource.TestStep {
 				resource.TestCheckResourceAttr(ipProjectAddr, "cidrs.#", "2"),
 				resource.TestCheckResourceAttr(ipProjectAddr, "cidrs.0.description", "Scanner"),
 				resource.TestCheckResourceAttr(ipEnvAddr, "cidrs.#", "0"),
+				resource.TestCheckResourceAttrSet(ipProjectAddr, "revision"),
 			),
 		},
 		{ResourceName: ipProjectAddr, ImportState: true, ImportStateVerify: true, ImportStateIdFunc: stateID(ipProjectAddr, "project_id")},
@@ -436,6 +437,76 @@ func ipAccessSteps(h *harness) []resource.TestStep {
 			Check:            resource.TestCheckResourceAttr(ipProjectAddr, "mode", "allow"),
 		},
 	}
+}
+
+// Every save names the revision Terraform last read, so a save made
+// elsewhere in between is refused instead of overwritten unseen.
+func TestUnitIPAccessPolicyRevision(t *testing.T) {
+	h := unitHarness(t)
+	expected := func(want ...string) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			var got []string
+			h.fake.with(func() {
+				for _, e := range h.fake.x.ipExpected {
+					if e == nil {
+						got = append(got, "none")
+					} else {
+						got = append(got, fmt.Sprint(*e))
+					}
+				}
+			})
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				return fmt.Errorf("saves expected revisions %v, want %v", got, want)
+			}
+			return nil
+		}
+	}
+	other := `mode = "deny"
+  cidrs = [{ cidr = "192.0.2.0/24" }]`
+	h.run([]resource.TestStep{
+		{
+			Config:           ipAccessConfig(h, ipDenyList, ""),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check:            resource.ComposeAggregateTestCheckFunc(resource.TestCheckResourceAttr(ipProjectAddr, "revision", "1"), expected("0")),
+		},
+		{
+			Config:           ipAccessConfig(h, other, ""),
+			ConfigPlanChecks: expectAction(ipProjectAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.ComposeAggregateTestCheckFunc(resource.TestCheckResourceAttr(ipProjectAddr, "revision", "2"), expected("0", "1")),
+		},
+		{
+			PreConfig:   func() { h.fake.with(func() { h.fake.x.ipSavedElsewhere = true }) },
+			Config:      ipAccessConfig(h, ipDenyList, ""),
+			ExpectError: regexp.MustCompile(`(?s)saved again since it was read.*changed outside Terraform after it was read`),
+		},
+		{
+			// The next run reads the new revision and saves over it.
+			Config:           ipAccessConfig(h, ipDenyList, ""),
+			ConfigPlanChecks: expectAction(ipProjectAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.ComposeAggregateTestCheckFunc(resource.TestCheckResourceAttr(ipProjectAddr, "revision", "4"), expected("0", "1", "3")),
+		},
+	}, h.ipAccessDeleted())
+}
+
+// Servers before 2026-11-28 have no revisions: none is sent or kept.
+func TestUnitIPAccessPolicyNoRevision(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.x.legacyIPRevision = true
+	h.run([]resource.TestStep{
+		{
+			Config:           ipAccessConfig(h, ipDenyList, ""),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check:            resource.TestCheckNoResourceAttr(ipProjectAddr, "revision"),
+		},
+		{Config: ipAccessConfig(h, `mode = "disabled"`, ""), ConfigPlanChecks: expectAction(ipProjectAddr, plancheck.ResourceActionUpdate)},
+	}, h.ipAccessDeleted())
+	h.fake.with(func() {
+		for _, e := range h.fake.x.ipExpected {
+			if e != nil {
+				t.Fatalf("sent expected_revision %d to a server without revisions", *e)
+			}
+		}
+	})
 }
 
 func (h *harness) ipAccessDeleted() resource.TestCheckFunc {

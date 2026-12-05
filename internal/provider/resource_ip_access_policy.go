@@ -48,6 +48,7 @@ type ipAccessModel struct {
 	CIDRs              types.List   `tfsdk:"cidrs"`
 	AcknowledgeLockout types.Bool   `tfsdk:"acknowledge_lockout"`
 	Warnings           types.List   `tfsdk:"warnings"`
+	Revision           types.Int64  `tfsdk:"revision"`
 }
 
 type ipAccessCIDRModel struct {
@@ -99,6 +100,10 @@ func (r *ipAccessResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				MarkdownDescription: "Apply the policy even if it blocks the address Terraform connects from. Defaults to `false`."},
 			"warnings": schema.ListAttribute{Computed: true, ElementType: types.StringType,
 				MarkdownDescription: "What Temps says an operator should know about the saved policy, such as not being able to see real client addresses."},
+			"revision": schema.Int64Attribute{Computed: true,
+				MarkdownDescription: "Revision of the stored policy, which changes on every save. Terraform saves only if the policy " +
+					"is still at the revision it last read, so a change made elsewhere in between is not overwritten unseen. " +
+					"Null on servers before 2026-11-28, which do not check."},
 		},
 	}
 }
@@ -150,6 +155,7 @@ func (m *ipAccessModel) fromAPI(p *client.IPAccessPolicy) {
 	}
 	m.CIDRs = types.ListValueMust(ipAccessCIDRType, elems)
 	m.Warnings = stringListValue(p.Warnings)
+	m.Revision = types.Int64PointerValue(p.Revision)
 	if m.AcknowledgeLockout.IsNull() || m.AcknowledgeLockout.IsUnknown() {
 		m.AcknowledgeLockout = types.BoolValue(false)
 	}
@@ -162,18 +168,24 @@ func (m *ipAccessModel) scope() string {
 	return "project " + formatID(m.ProjectID.ValueInt64())
 }
 
-func (r *ipAccessResource) put(ctx context.Context, plan *ipAccessModel, diags *diag.Diagnostics, summary string) {
+// put saves the policy, if Temps still holds it at revision (when known).
+func (r *ipAccessResource) put(ctx context.Context, plan *ipAccessModel, revision *int64, diags *diag.Diagnostics, summary string) {
 	var entries []ipAccessCIDRModel
 	diags.Append(plan.CIDRs.ElementsAs(ctx, &entries, false)...)
 	if diags.HasError() {
 		return
 	}
-	body := client.SetIPAccessPolicyRequest{Mode: plan.Mode.ValueString(), AcknowledgeLockout: plan.AcknowledgeLockout.ValueBool()}
+	body := client.SetIPAccessPolicyRequest{Mode: plan.Mode.ValueString(), AcknowledgeLockout: plan.AcknowledgeLockout.ValueBool(),
+		ExpectedRevision: revision}
 	for _, e := range entries {
 		body.CIDRs = append(body.CIDRs, client.IPAccessCIDR{CIDR: e.CIDR.ValueString(), Description: strPtr(e.Description)})
 	}
 	p, err := r.client.SetIPAccessPolicy(ctx, plan.ProjectID.ValueInt64(), plan.EnvironmentID.ValueInt64(), body)
-	if client.IsConflict(err) {
+	switch {
+	case client.IsStaleRevision(err):
+		err = withHint{err, "The policy was changed outside Terraform after it was read. Run terraform apply again: the plan " +
+			"shows the change, and applying it replaces it with the configuration."}
+	case client.IsConflict(err):
 		err = withHint{err, "If blocking that address is intended (it is the machine running Terraform), set acknowledge_lockout = true."}
 	}
 	if err != nil {
@@ -206,7 +218,8 @@ func (r *ipAccessResource) Create(ctx context.Context, req resource.CreateReques
 				plan.scope(), existing.Mode, len(existing.CIDRs), id))
 		return
 	}
-	r.put(ctx, &plan, &resp.Diagnostics, "Unable to set the IP access policy of")
+	// Saved only if nothing was stored meanwhile (revision 0).
+	r.put(ctx, &plan, existing.Revision, &resp.Diagnostics, "Unable to set the IP access policy of")
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -233,12 +246,14 @@ func (r *ipAccessResource) Read(ctx context.Context, req resource.ReadRequest, r
 }
 
 func (r *ipAccessResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan ipAccessModel
+	var plan, state ipAccessModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.put(ctx, &plan, &resp.Diagnostics, "Unable to update the IP access policy of")
+	// The revision this plan was made from (the last refresh).
+	r.put(ctx, &plan, state.Revision.ValueInt64Pointer(), &resp.Diagnostics, "Unable to update the IP access policy of")
 	if resp.Diagnostics.HasError() {
 		return
 	}

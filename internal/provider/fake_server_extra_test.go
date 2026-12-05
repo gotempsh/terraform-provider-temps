@@ -47,6 +47,14 @@ type fakeExtra struct {
 	// legacyReveal has no group variable reveal endpoint, like releases
 	// before 2026-11-28.
 	legacyReveal bool
+	// legacyIPRevision has no IP access policy revisions, like releases
+	// before 2026-11-28.
+	legacyIPRevision bool
+	// ipSavedElsewhere makes the next IP access save find the policy saved
+	// again since it was read.
+	ipSavedElsewhere bool
+	// ipExpected records the expected_revision of each accepted save.
+	ipExpected []*int64
 }
 
 type fakeGroupVar struct {
@@ -367,7 +375,11 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 			writeJSON(w, 200, p)
 			return
 		}
-		writeJSON(w, 200, client.IPAccessPolicy{ProjectID: pid, EnvironmentID: env, Mode: "disabled", CIDRs: []client.IPAccessCIDR{}, Warnings: []string{}})
+		p := client.IPAccessPolicy{ProjectID: pid, EnvironmentID: env, Mode: "disabled", CIDRs: []client.IPAccessCIDR{}, Warnings: []string{}}
+		if !x.legacyIPRevision {
+			p.Revision = ptr(int64(0))
+		}
+		writeJSON(w, 200, p)
 	}
 	putIP := func(w http.ResponseWriter, r *http.Request) {
 		k, pid, env := ipKey(r)
@@ -390,7 +402,24 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 			problem(w, 409, "Policy Would Lock You Out", "Saving this policy would block your current address "+x.callerIP+"; resubmit with acknowledge_lockout=true")
 			return
 		}
+		var stored int64
+		if old, ok := x.ipAccess[k]; ok && old.Revision != nil {
+			if x.ipSavedElsewhere { // someone saved between our read and this write
+				x.ipSavedElsewhere = false
+				old.Revision = ptr(*old.Revision + 1)
+			}
+			stored = *old.Revision
+		}
+		if req.ExpectedRevision != nil && !x.legacyIPRevision && *req.ExpectedRevision != stored {
+			problem(w, 409, "Policy Changed Since Read", fmt.Sprintf("The IP access policy for project %d was saved again since it was read "+
+				"(expected revision %d, stored revision %d); reload it and apply the change to what is stored now", pid, *req.ExpectedRevision, stored))
+			return
+		}
+		x.ipExpected = append(x.ipExpected, req.ExpectedRevision)
 		p := &client.IPAccessPolicy{ProjectID: pid, EnvironmentID: env, Configured: true, Mode: req.Mode, CIDRs: req.CIDRs, Warnings: []string{}}
+		if !x.legacyIPRevision {
+			p.Revision = ptr(stored + 1)
+		}
 		x.ipAccess[k] = p
 		writeJSON(w, 200, p)
 	}
