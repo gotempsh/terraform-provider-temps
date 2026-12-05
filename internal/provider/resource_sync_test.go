@@ -127,6 +127,45 @@ func TestUnitTargetMonitorDrift(t *testing.T) {
 	}, nil)
 }
 
+// An imported monitor reads every setting Temps stored, defaults included;
+// a configuration that leaves the defaults out imports without a change.
+func TestUnitTargetMonitorImportKeepsDefaults(t *testing.T) {
+	for name, check := range map[string]string{
+		"http": `{ kind = "http", expected_status = ["2xx"] }`,
+		"bare": `{ kind = "http" }`,
+		"dns":  `{ kind = "dns", record_type = "A" }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMoreFake(t)
+			cfg := targetConfig(f, "API", "https://api.example.com/health", check, "")
+			runEngine(t, []resource.TestStep{
+				{Config: cfg},
+				{
+					Config: cfg, ResourceName: targetAddr, ImportState: true, ImportStateKind: resource.ImportBlockWithID,
+					ImportPlanChecks: resource.ImportPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(targetAddr, plancheck.ResourceActionNoop),
+					}},
+				},
+			}, nil)
+		})
+	}
+}
+
+// Leaving out a setting stored at a value other than its default still
+// changes it, after an import too.
+func TestUnitTargetMonitorImportedSettingRemoved(t *testing.T) {
+	f := newMoreFake(t)
+	full := targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", method = "HEAD", expected_status = ["2xx"] }`, "")
+	runEngine(t, []resource.TestStep{
+		{Config: full},
+		{
+			Config:       targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", expected_status = ["2xx"] }`, ""),
+			ResourceName: targetAddr, ImportState: true, ImportStateKind: resource.ImportBlockWithID,
+			ExpectError: regexp.MustCompile(`expected a no-op import operation, got "\[update\]"|expected a no-op import operation`),
+		},
+	}, nil)
+}
+
 // A target monitor can be created paused, resumed and paused again in place;
 // pausing it outside Terraform shows as a change.
 func TestUnitTargetMonitorPause(t *testing.T) {

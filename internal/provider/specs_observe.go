@@ -266,7 +266,9 @@ var targetMonitorSpec = &gspec{
 			Desc: "How to check it, one shape per `kind`: `jsonencode({ kind = \"http\", method = \"GET\", expected_status = " +
 				"[\"2xx\"], keyword = { contains = \"ok\" } })`, `jsonencode({ kind = \"tcp\" })`, `jsonencode({ kind = \"tls\", " +
 				"warn_days = 14 })` or `jsonencode({ kind = \"dns\", record_type = \"A\", expected = [\"203.0.113.7\"] })`. " +
-				"Settings left out take Temps' defaults and are not compared."},
+				"Settings left out take Temps' defaults and are not compared; importing a monitor whose configuration leaves out " +
+				"`method`, `expected_status` or `expected` at their defaults plans no change.",
+			SubsetDefaults: map[string]any{"method": "GET", "expected_status": []any{}, "expected": []any{}}},
 		{Name: "request", Kind: kJSON, Clearable: true, Sensitive: true, Read: "-", ClearWith: map[string]any{"headers": []any{}},
 			Desc: "Headers and body of an `http` check, stored encrypted and never returned: " +
 				"`jsonencode({ headers = [{ name = \"Authorization\", value = \"Bearer ${var.token}\" }], body = \"{}\" })`. " +
