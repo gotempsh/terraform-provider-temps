@@ -225,7 +225,8 @@ resource "temps_otel_alert_rule" "latency" {
   metric_name      = "http.server.duration"
   aggregation      = "p95"
   detection_config = jsonencode({ kind = "static", comparator = "gt", threshold = 500 })
-  window_secs      = 300
+  window_secs       = 300
+  for_duration_secs = 60
   severity         = %q
   label_filters    = jsonencode([["route", "/checkout"]])
   group_by         = ["region"]
@@ -295,6 +296,7 @@ resource "temps_otel_alert_rule" "errors" {
   source           = jsonencode({ kind = "logs", saved_search_id = 3 })
   detection_config = jsonencode({ kind = "static", comparator = "gte", threshold = 10 })
   window_secs      = 60
+  for_duration_secs = 60
   severity         = "warning"
 }`,
 			ConfigPlanChecks: emptyPlanAfterApply(),
@@ -309,8 +311,20 @@ resource "temps_otel_alert_rule" "other" {
   aggregation      = "avg"
   detection_config = jsonencode({ kind = "static", comparator = "gt", threshold = 1 })
   window_secs      = 60
+  for_duration_secs = 60
   severity         = "info"
 }`), ExpectError: regexp.MustCompile(`(?s)404.*project`)},
+		{Config: cfg(9, "critical") + `
+resource "temps_otel_alert_rule" "now" {
+  project_id        = 9
+  name              = "At once"
+  metric_name       = "m"
+  aggregation       = "avg"
+  detection_config  = jsonencode({ kind = "static", comparator = "gt", threshold = 1 })
+  window_secs       = 60
+  for_duration_secs = 0
+  severity          = "info"
+}`, ExpectError: regexp.MustCompile(`for_duration_secs must be at least 1`)},
 	}, func(*terraform.State) error {
 		var n int
 		f.with(func() { n = len(f.otelRules) })
@@ -414,6 +428,7 @@ resource "temps_otel_alert_rule" "r" {
   name             = "Checkout"
   detection_config = jsonencode({ kind = "static", comparator = "gt", threshold = 500 })
   window_secs      = 300
+  for_duration_secs = 60
   severity         = "warning"
   %s
 }`, body)
@@ -550,6 +565,7 @@ resource "temps_otel_alert_rule" "r" {
   aggregation      = "p95"
   detection_config = jsonencode(%s)
   window_secs      = 300
+  for_duration_secs = 60
   severity         = "warning"
 }`, detector)
 	}

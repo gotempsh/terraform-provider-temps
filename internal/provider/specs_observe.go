@@ -113,6 +113,11 @@ const (
 // alert's series is named by Temps and counts lines, so a configured
 // metric_name or another aggregation would come back different from the plan.
 func validateOtelAlertRule(v gvals, diags *diag.Diagnostics) {
+	// Temps refuses 0 and below.
+	if d, ok := v["for_duration_secs"].(types.Int64); ok && known(d) && d.ValueInt64() < 1 {
+		diags.AddAttributeError(path.Root("for_duration_secs"), "Invalid for_duration_secs",
+			fmt.Sprintf("for_duration_secs must be at least 1, got %d.", d.ValueInt64()))
+	}
 	src, ok := v["source"].(types.String)
 	if !ok || !known(src) {
 		return
@@ -155,8 +160,8 @@ var otelAlertRuleSpec = &gspec{
 			Desc: "The detector, for example `jsonencode({ kind = \"static\", comparator = \"gt\", threshold = 500 })`. " +
 				"Comparators: `gt`, `gte`, `lt`, `lte`."},
 		{Name: "window_secs", Kind: kInt, Required: true, Desc: "Length of the window the metric is aggregated over, in seconds."},
-		{Name: "for_duration_secs", Kind: kInt, Optional: true, Default: int64(0),
-			Desc: "Seconds the breach must last before the alarm fires; `0` fires at once."},
+		{Name: "for_duration_secs", Kind: kInt, Required: true,
+			Desc: "Seconds the breach must last before the alarm fires, at least 1."},
 		{Name: "severity", Kind: kString, Required: true, OneOf: []string{"info", "warning", "critical"}, Desc: "Severity of the alarm."},
 		{Name: "enabled", Kind: kBool, Optional: true, Default: true, Desc: "Evaluate the rule."},
 		{Name: "label_filters", Kind: kJSON, Optional: true, Default: "[]",

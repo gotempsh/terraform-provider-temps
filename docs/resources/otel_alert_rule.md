@@ -39,6 +39,7 @@ resource "temps_otel_alert_rule" "checkout_latency" {
 
 - `aggregation` (String) How the metric's points in a window are combined. A log alert counts lines: use `count`. One of `avg`, `sum`, `min`, `max`, `count`, `rate`, `p50`, `p90`, `p95`, `p99`.
 - `detection_config` (String) The detector, for example `jsonencode({ kind = "static", comparator = "gt", threshold = 500 })`. Comparators: `gt`, `gte`, `lt`, `lte`. A JSON document; use `jsonencode(...)`.
+- `for_duration_secs` (Number) Seconds the breach must last before the alarm fires, at least 1.
 - `name` (String) Name of the rule.
 - `project_id` (Number) ID of the project.
 - `severity` (String) Severity of the alarm. One of `info`, `warning`, `critical`.
@@ -48,7 +49,6 @@ resource "temps_otel_alert_rule" "checkout_latency" {
 
 - `dynamic_alerts` (Boolean) With `group_by`, fire one alarm per breaching series instead of one for the aggregate. Defaults to `false`.
 - `enabled` (Boolean) Evaluate the rule.
-- `for_duration_secs` (Number) Seconds the breach must last before the alarm fires; `0` fires at once.
 - `group_by` (List of String) Label keys to break the metric down by, at most 2. The default, `[]`, watches the aggregate.
 - `grouped_notification_threshold` (Number) When more series than this start firing at once, only the first notification gets charts, 1-1000. Defaults to `5`.
 - `label_filters` (String) Label equality filters, all of which must match: `jsonencode([["region", "eu"]])`. At most 10. The default, `[]`, matches every series. A JSON document; use `jsonencode(...)`.

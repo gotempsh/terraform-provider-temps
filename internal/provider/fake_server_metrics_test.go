@@ -163,9 +163,17 @@ func (f *moreFake) otelRoutes(h moreHandler) {
 		dc, _ := rule["detection_config"].(map[string]any)
 		rule["detection_kind"] = dc["kind"]
 	}
+	// Like Temps, refuse a rule that fires at once.
+	validDuration := func(w http.ResponseWriter, v any) bool {
+		if d, _ := numberInt(v); d <= 0 {
+			problem(w, http.StatusBadRequest, "Invalid Payload", "Validation error: for_duration_secs must be greater than 0")
+			return false
+		}
+		return true
+	}
 	h("POST /api/otel/alerts", func(w http.ResponseWriter, _ *http.Request, b map[string]any) {
 		pid, ok := bodyProject(w, b)
-		if !ok {
+		if !ok || !validDuration(w, b["for_duration_secs"]) {
 			return
 		}
 		rule := map[string]any{"id": f.next(), "project_id": pid, "metric_name": "", "source": map[string]any{"kind": "metric"},
@@ -193,6 +201,9 @@ func (f *moreFake) otelRoutes(h moreHandler) {
 		}
 		if _, ok := b["project_id"]; ok {
 			problem(w, http.StatusBadRequest, "Bad Request", "project_id cannot be changed")
+			return
+		}
+		if v, ok := b["for_duration_secs"]; ok && v != nil && !validDuration(w, v) {
 			return
 		}
 		for _, k := range otelFields {
