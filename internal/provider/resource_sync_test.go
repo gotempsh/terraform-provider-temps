@@ -127,6 +127,57 @@ func TestUnitTargetMonitorDrift(t *testing.T) {
 	}, nil)
 }
 
+// A target monitor can be created paused, resumed and paused again in place;
+// pausing it outside Terraform shows as a change.
+func TestUnitTargetMonitorPause(t *testing.T) {
+	f := newMoreFake(t)
+	var id string
+	active := func(want bool) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			var got any
+			f.with(func() {
+				for _, m := range f.sync.targets {
+					got = m["is_active"]
+				}
+			})
+			if got != want {
+				return fmt.Errorf("monitor is_active = %v, want %t", got, want)
+			}
+			return nil
+		}
+	}
+	check := `{ kind = "tcp" }`
+	runEngine(t, []resource.TestStep{
+		{
+			Config:           targetConfig(f, "DB", "db.example.com:5432", check, "is_active = false"),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check: resource.ComposeAggregateTestCheckFunc(sameID(targetAddr, &id), active(false),
+				resource.TestCheckResourceAttr(targetAddr, "is_active", "false")),
+		},
+		{ResourceName: targetAddr, ImportState: true, ImportStateVerify: true},
+		{
+			Config:           targetConfig(f, "DB", "db.example.com:5432", check, ""),
+			ConfigPlanChecks: expectAction(targetAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.ComposeAggregateTestCheckFunc(sameID(targetAddr, &id), active(true)),
+		},
+		{
+			PreConfig: func() {
+				f.with(func() {
+					for _, m := range f.sync.targets {
+						m["is_active"] = false
+					}
+				})
+			},
+			Config:           targetConfig(f, "DB", "db.example.com:5432", check, ""),
+			ConfigPlanChecks: expectAction(targetAddr, plancheck.ResourceActionUpdate),
+			Check:            active(true),
+		},
+	}, nil)
+	if b := f.body("POST /api/projects/8/monitors/targets"); b["is_active"] != nil {
+		t.Fatalf("create sent is_active %v", b["is_active"])
+	}
+}
+
 // --------------------------------------------------------- log saved search
 
 const searchAddr = "temps_log_saved_search.errors"

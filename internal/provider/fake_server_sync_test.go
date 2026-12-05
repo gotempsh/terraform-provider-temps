@@ -124,6 +124,9 @@ func (f *moreFake) targetMonitorRoutes(h moreHandler, st *syncState) {
 		if v, ok := b["probe_from_nodes"].(bool); ok {
 			m["probe_from_nodes"] = v
 		}
+		if v, ok := b["is_active"].(bool); ok {
+			m["is_active"] = v
+		}
 		if req, ok := b["request"]; ok && req != nil {
 			view["header_names"] = headerNames(req)
 			body, _ := req.(map[string]any)["body"].(string)

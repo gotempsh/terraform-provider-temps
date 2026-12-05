@@ -58,6 +58,7 @@ resource "temps_target_monitor" "tls" {
 ### Optional
 
 - `check_interval_seconds` (Number) Seconds between checks, at least 30.
+- `is_active` (Boolean) Whether the monitor runs. `false` pauses it, keeping its settings and uptime history.
 - `probe_from_nodes` (Boolean) Also check from up to four online worker nodes, and count the monitor down only when most locations agree.
 - `request` (String, Sensitive) Headers and body of an `http` check, stored encrypted and never returned: `jsonencode({ headers = [{ name = "Authorization", value = "Bearer ${var.token}" }], body = "{}" })`. Removing it removes them. Temps never returns it, so changes made outside Terraform are not detected. A JSON document; use `jsonencode(...)`.
 
