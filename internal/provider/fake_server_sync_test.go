@@ -59,6 +59,15 @@ func checkWithDefaults(c map[string]any) (map[string]any, error) {
 		if _, ok := out["expected_status"]; !ok {
 			out["expected_status"] = []any{}
 		}
+		if kw, set := out["keyword"]; set && kw != nil {
+			m, ok := kw.(map[string]any)
+			if _, hasText := m["text"].(string); !ok || !hasText {
+				return nil, fmt.Errorf("check: missing field `text`")
+			}
+			if _, ok := m["present"]; !ok {
+				m["present"] = true
+			}
+		}
 		for _, k := range []string{"degraded_after_ms", "keyword", "timeout_ms"} {
 			if _, ok := out[k]; !ok {
 				out[k] = nil // unset settings come back as null

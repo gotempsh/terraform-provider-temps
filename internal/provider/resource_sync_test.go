@@ -127,6 +127,21 @@ func TestUnitTargetMonitorDrift(t *testing.T) {
 	}, nil)
 }
 
+// The keyword assertion of the documented example: Temps needs `text`.
+func TestUnitTargetMonitorKeyword(t *testing.T) {
+	f := newMoreFake(t)
+	runEngine(t, []resource.TestStep{
+		{
+			Config:      targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", keyword = { contains = "ok" } }`, ""),
+			ExpectError: regexp.MustCompile(`missing\s+field\s+.text.`),
+		},
+		{
+			Config:           targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", expected_status = ["2xx"], keyword = { text = "ok" } }`, ""),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+		},
+	}, nil)
+}
+
 // An imported monitor reads every setting Temps stored, defaults included;
 // a configuration that leaves the defaults out imports without a change.
 func TestUnitTargetMonitorImportKeepsDefaults(t *testing.T) {

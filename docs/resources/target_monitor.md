@@ -27,7 +27,7 @@ resource "temps_target_monitor" "api" {
   check = jsonencode({
     kind            = "http"
     expected_status = ["2xx"]
-    keyword         = { contains = "ok" }
+    keyword         = { text = "ok" }
   })
   request = jsonencode({
     headers = [{ name = "Authorization", value = "Bearer ${var.partner_token}" }]
@@ -50,7 +50,7 @@ resource "temps_target_monitor" "tls" {
 
 ### Required
 
-- `check` (String) How to check it, one shape per `kind`: `jsonencode({ kind = "http", method = "GET", expected_status = ["2xx"], keyword = { contains = "ok" } })`, `jsonencode({ kind = "tcp" })`, `jsonencode({ kind = "tls", warn_days = 14 })` or `jsonencode({ kind = "dns", record_type = "A", expected = ["203.0.113.7"] })`. Settings left out take Temps' defaults and are not compared; importing a monitor whose configuration leaves out `method`, `expected_status` or `expected` at their defaults plans no change. A JSON document; use `jsonencode(...)`.
+- `check` (String) How to check it, one shape per `kind`: `jsonencode({ kind = "http", method = "GET", expected_status = ["2xx"], keyword = { text = "ok" } })`, `jsonencode({ kind = "tcp" })`, `jsonencode({ kind = "tls", warn_days = 14 })` or `jsonencode({ kind = "dns", record_type = "A", expected = ["203.0.113.7"] })`. Settings left out take Temps' defaults and are not compared; importing a monitor whose configuration leaves out `method`, `expected_status` or `expected` at their defaults plans no change. A JSON document; use `jsonencode(...)`.
 - `name` (String) Name shown in the console and on status pages.
 - `project_id` (Number) ID of the project the monitor belongs to.
 - `target` (String) What to check: a URL for `http`, `host:port` for `tcp` and `tls` (`tls` defaults to port 443), a host name for `dns`. It must have a public address.

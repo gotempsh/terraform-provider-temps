@@ -264,7 +264,7 @@ var targetMonitorSpec = &gspec{
 				"name for `dns`. It must have a public address."},
 		{Name: "check", Kind: kJSON, Required: true, Subset: true, Read: "check.check",
 			Desc: "How to check it, one shape per `kind`: `jsonencode({ kind = \"http\", method = \"GET\", expected_status = " +
-				"[\"2xx\"], keyword = { contains = \"ok\" } })`, `jsonencode({ kind = \"tcp\" })`, `jsonencode({ kind = \"tls\", " +
+				"[\"2xx\"], keyword = { text = \"ok\" } })`, `jsonencode({ kind = \"tcp\" })`, `jsonencode({ kind = \"tls\", " +
 				"warn_days = 14 })` or `jsonencode({ kind = \"dns\", record_type = \"A\", expected = [\"203.0.113.7\"] })`. " +
 				"Settings left out take Temps' defaults and are not compared; importing a monitor whose configuration leaves out " +
 				"`method`, `expected_status` or `expected` at their defaults plans no change.",
