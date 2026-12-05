@@ -5,7 +5,9 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
 )
 
 // Monitor is an uptime monitor on a project environment.
@@ -45,6 +47,14 @@ type UpdateMonitorRequest struct {
 	CheckIntervalSeconds *int64    `json:"check_interval_seconds,omitempty"`
 	CheckPath            *string   `json:"check_path,omitempty"`
 	AcceptedStatuses     *[]string `json:"accepted_statuses,omitempty"`
+}
+
+// NeedsCheckPath reports whether err is v0.1.0-beta.62 refusing a monitor
+// PATCH without check_path (422 "missing field `check_path`").
+func NeedsCheckPath(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity &&
+		strings.Contains(apiErr.Detail+apiErr.Body+apiErr.Title, "missing field `check_path`")
 }
 
 // CreateMonitor creates a monitor.

@@ -50,6 +50,17 @@ type moreFake struct {
 
 	sync *syncState // endpoints added from 2026-11-27 on
 
+	// emailGrants lists the projects granted an email domain; with
+	// emailDomainCount, set by emailDomainRoutes. Call them under f.with.
+	emailGrants      func(id int64) []int64
+	emailDomainCount func() int
+
+	// httpChecks holds the stored checks (recipes with their secrets),
+	// set by httpCheckRoutes. legacyHTTPCheckView answers without the
+	// recipe, like Temps before 2026-11-28.
+	httpChecks          map[int64]map[string]any
+	legacyHTTPCheckView bool
+
 	requests []string // "METHOD path[?query]"
 	bodies   map[string]map[string]any
 }

@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/datasourcevalidator"
@@ -471,5 +472,98 @@ func (d *projectGroupDataSource) Read(ctx context.Context, req datasource.ReadRe
 		cfg.Description = types.StringValue(*g.Description)
 	}
 	cfg.ProjectIDs = int64SetValue(ids)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
+}
+
+// ------------------------------------------------ temps_project_group_variable_value
+
+type projectGroupVariableValueDataSource struct{ dataSourceBase }
+
+func newProjectGroupVariableValueDataSource() datasource.DataSource {
+	return &projectGroupVariableValueDataSource{}
+}
+
+var groupVariableRevealPermissions = []string{"projects:read", "environments:write"}
+
+type projectGroupVariableValueModel struct {
+	ID              types.String `tfsdk:"id"`
+	GroupID         types.Int64  `tfsdk:"group_id"`
+	Key             types.String `tfsdk:"key"`
+	EnvironmentSlug types.String `tfsdk:"environment_slug"`
+	VariableID      types.Int64  `tfsdk:"variable_id"`
+	Value           types.String `tfsdk:"value"`
+}
+
+func (d *projectGroupVariableValueDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_project_group_variable_value"
+}
+
+func (d *projectGroupVariableValueDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "The value of a project group variable (`temps_project_group_variable`), which listings mask. " +
+			"Temps audit-logs every read, and never returns a secret variable's value (`is_secret`): reading one fails. " +
+			"The value ends up in the Terraform state. Needs a Temps server from 2026-11-28 on, and the " +
+			permList(groupVariableRevealPermissions) + " permissions on every project of the group.",
+		Attributes: map[string]schema.Attribute{
+			"id":       schema.StringAttribute{Computed: true, MarkdownDescription: "`<group_id>/<variable_id>`."},
+			"group_id": schema.Int64Attribute{Required: true, MarkdownDescription: "ID of the project group."},
+			"key":      schema.StringAttribute{Required: true, MarkdownDescription: "Name of the variable."},
+			"environment_slug": schema.StringAttribute{Optional: true,
+				MarkdownDescription: "Environment the variable is given to, for a variable scoped to one; omit it for the " +
+					"variable every environment receives."},
+			"variable_id": schema.Int64Attribute{Computed: true, MarkdownDescription: "Numeric ID of the variable."},
+			"value":       schema.StringAttribute{Computed: true, Sensitive: true, MarkdownDescription: "The variable's value."},
+		},
+	}
+}
+
+func (d *projectGroupVariableValueDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg projectGroupVariableValueModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	gid, key, env := cfg.GroupID.ValueInt64(), cfg.Key.ValueString(), cfg.EnvironmentSlug.ValueString()
+	vars, err := d.client.ListProjectGroupVariables(ctx, gid)
+	if err != nil {
+		addAPIError(&resp.Diagnostics, fmt.Sprintf("Unable to list the variables of project group %d", gid), err, groupVariableRevealPermissions)
+		return
+	}
+	var found *client.ProjectGroupVariable
+	for i, v := range vars {
+		slug := ""
+		if v.EnvironmentSlug != nil {
+			slug = *v.EnvironmentSlug
+		}
+		if v.Key == key && slug == env {
+			found = &vars[i]
+			break
+		}
+	}
+	where := "every environment"
+	if env != "" {
+		where = "environment " + env
+	}
+	if found == nil {
+		resp.Diagnostics.AddError("Project group variable not found",
+			fmt.Sprintf("Project group %d has no variable %s for %s.", gid, key, where))
+		return
+	}
+	if found.IsSecret {
+		resp.Diagnostics.AddError("Secret variables cannot be read",
+			fmt.Sprintf("Variable %s of project group %d (%s) is secret: Temps never returns its value.", key, gid, where))
+		return
+	}
+	value, err := d.client.RevealProjectGroupVariable(ctx, gid, found.ID)
+	if client.IsUnsupported(err) {
+		err = withHint{err, "Reading a group variable's value needs a Temps server from 2026-11-28 on."}
+	}
+	if err != nil {
+		addAPIError(&resp.Diagnostics, fmt.Sprintf("Unable to read variable %s of project group %d", key, gid), err, groupVariableRevealPermissions)
+		return
+	}
+	cfg.ID = types.StringValue(fmt.Sprintf("%d/%d", gid, found.ID))
+	cfg.VariableID = types.Int64Value(found.ID)
+	cfg.Value = types.StringValue(value)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
 }

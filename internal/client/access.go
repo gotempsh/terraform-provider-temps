@@ -5,8 +5,10 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // IPAccessCIDR is one entry of an IP access policy.
@@ -23,6 +25,9 @@ type IPAccessPolicy struct {
 	Mode          string         `json:"mode"`
 	CIDRs         []IPAccessCIDR `json:"cidrs"`
 	Warnings      []string       `json:"warnings"`
+	// Revision changes on every save of the policy; 0 when nothing is
+	// stored. Servers before 2026-11-28 leave it out.
+	Revision *int64 `json:"revision"`
 }
 
 // SetIPAccessPolicyRequest replaces an IP access policy.
@@ -30,6 +35,18 @@ type SetIPAccessPolicyRequest struct {
 	Mode               string         `json:"mode"`
 	CIDRs              []IPAccessCIDR `json:"cidrs"`
 	AcknowledgeLockout bool           `json:"acknowledge_lockout"`
+	// ExpectedRevision makes Temps refuse the save with a 409 when the
+	// stored policy is no longer at this revision (saved by someone else in
+	// between). Older servers ignore it.
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+}
+
+// IsStaleRevision reports whether err is Temps refusing a save because the
+// policy changed since expected_revision was read.
+func IsStaleRevision(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict &&
+		(apiErr.Title == "Policy Changed Since Read" || strings.Contains(apiErr.Detail, "was saved again since it was read"))
 }
 
 func ipAccessPath(projectID, envID int64) string {
@@ -167,9 +184,19 @@ func (c *Client) ListProjectAccess(ctx context.Context, projectID int64) ([]Proj
 	return out, c.do(ctx, http.MethodGet, idPath("/projects/%d/access", projectID), nil, nil, &out)
 }
 
-// GetProjectAccess finds one team's grant on a project. The API has no
-// single-grant GET, so it filters the list; a missing grant is a 404 APIError.
+// GetProjectAccess reads one team's grant on a project, with
+// GET /projects/{id}/access/{team_id} (Temps from 2026-11-28 on). Older
+// servers have no such route, so the list is filtered there. A missing grant
+// is a 404 APIError either way.
 func (c *Client) GetProjectAccess(ctx context.Context, projectID, teamID int64) (*ProjectAccess, error) {
+	var a ProjectAccess
+	err := c.do(ctx, http.MethodGet, idPath("/projects/%d/access/%d", projectID, teamID), nil, nil, &a)
+	if !IsUnsupported(err) {
+		if err != nil {
+			return nil, err
+		}
+		return &a, nil
+	}
 	all, err := c.ListProjectAccess(ctx, projectID)
 	if err != nil {
 		return nil, err

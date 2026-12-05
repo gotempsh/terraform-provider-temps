@@ -278,5 +278,6 @@ func (p *tempsProvider) DataSources(_ context.Context) []func() datasource.DataS
 		newServiceConnectionDataSource,
 		newWebhookEventTypesDataSource,
 		newProjectGroupDataSource,
+		newProjectGroupVariableValueDataSource,
 	}
 }

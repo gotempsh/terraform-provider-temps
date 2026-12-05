@@ -47,7 +47,7 @@ resource "temps_webhook" "deploys" {
 ### Optional
 
 - `enabled` (Boolean) Whether deliveries are sent. Defaults to `true`.
-- `secret` (String, Sensitive) Key used to sign each delivery. Write-only on the server; the API cannot remove it once set, so removing it replaces the webhook.
+- `secret` (String, Sensitive) Key used to sign each delivery. Write-only on the server. Removing it removes the secret in place on Temps from 2026-11-28 on; older servers keep it, and the apply fails saying so.
 
 ### Read-Only
 

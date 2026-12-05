@@ -50,9 +50,9 @@ resource "temps_http_check" "api_auth" {
 - `env_var_id` (Number) ID of the environment variable holding it.
 - `interval_seconds` (Number) Seconds between runs.
 - `kind` (String) Type of check. One of `http`, `local`.
-- `local` (String) Settings of a `local` check, for example `jsonencode({ warning_days = [30, 7] })`. Temps never returns it, so changes made outside Terraform are not detected. A JSON document; use `jsonencode(...)`.
+- `local` (String) Settings of a `local` check, for example `jsonencode({ warning_days = [30, 7] })`. Temps uses `[30, 7, 1]` when left out. From Temps 2026-11-28 on, changes made outside Terraform show in the plan. A JSON document; use `jsonencode(...)`.
 - `secret_id` (Number) ID of the project secret holding the credential or item.
-- `spec` (String) HTTP recipe of an `http` check: method, URL, headers and how to read the expiry. Temps never returns it, so changes made outside Terraform are not detected. A JSON document; use `jsonencode(...)`.
+- `spec` (String) HTTP recipe of an `http` check: method, URL, headers and how to read the expiry. From Temps 2026-11-28 on, changes made outside Terraform show in the plan, except to header values and to query parameters whose name suggests a credential (`api_key`, `token`, `sig`, ...): Temps never returns those. After an import the next apply sends the recipe once, since Temps cannot return those values. A JSON document; use `jsonencode(...)`.
 
 ### Read-Only
 

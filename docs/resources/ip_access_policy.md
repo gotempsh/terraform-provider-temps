@@ -61,6 +61,7 @@ resource "temps_ip_access_policy" "project" {
 ### Read-Only
 
 - `id` (String) `<project_id>` or `<project_id>/<environment_id>`.
+- `revision` (Number) Revision of the stored policy, which changes on every save. Terraform saves only if the policy is still at the revision it last read, so a change made elsewhere in between is not overwritten unseen. Null on servers before 2026-11-28, which do not check.
 - `warnings` (List of String) What Temps says an operator should know about the saved policy, such as not being able to see real client addresses.
 
 <a id="nestedatt--cidrs"></a>

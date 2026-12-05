@@ -227,3 +227,13 @@ func (c *Client) UpdateProjectGroupVariable(ctx context.Context, groupID, id int
 func (c *Client) DeleteProjectGroupVariable(ctx context.Context, groupID, id int64) error {
 	return c.do(ctx, http.MethodDelete, idPath("/project-groups/%d/env-vars/%d", groupID, id), nil, nil, nil)
 }
+
+// RevealProjectGroupVariable reads a non-secret group variable's value, with
+// GET /project-groups/{id}/env-vars/{var_id}/value (Temps from 2026-11-28 on).
+// Temps audit-logs every reveal and refuses a secret with a 403.
+func (c *Client) RevealProjectGroupVariable(ctx context.Context, groupID, id int64) (string, error) {
+	var out struct {
+		Value string `json:"value"`
+	}
+	return out.Value, c.do(ctx, http.MethodGet, idPath("/project-groups/%d/env-vars/%d/value", groupID, id), nil, nil, &out)
+}

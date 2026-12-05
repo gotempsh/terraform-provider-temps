@@ -29,7 +29,7 @@ reference documentation for every resource and data source is in [`docs/`](docs)
 | Instance and cluster | `temps_settings`, `temps_feature_flag`, `temps_feature_flag_environment`, `temps_cluster_network`, `temps_wireguard_mesh`, `temps_node_build_limits`, `temps_node_resources`, `temps_sandbox_placement`, `temps_preview_gateway_settings`, `temps_telemetry_settings` |
 | Product analytics | `temps_funnel`, `temps_survey`, `temps_analytics_goal`, `temps_analytics_traffic_filter`, `temps_project_analytics_settings` |
 
-Data sources: `temps_environment`, `temps_project`, `temps_project_group`, `temps_service`, `temps_service_connection`, `temps_service_types`, `temps_webhook_event_types`.
+Data sources: `temps_environment`, `temps_project`, `temps_project_group`, `temps_project_group_variable_value`, `temps_service`, `temps_service_connection`, `temps_service_types`, `temps_webhook_event_types`.
 
 ## Requirements
 

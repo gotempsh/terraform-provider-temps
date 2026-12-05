@@ -12,8 +12,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,7 +107,13 @@ type gfield struct {
 	// "not set") before the two are compared, so a configured default the
 	// server leaves out still counts as matching.
 	SubsetCanon func(map[string]any)
-	OneOf       []string
+	// SubsetDefaults (with Subset) are the values Temps gives top-level keys
+	// left out of the document. When the configured document matches the
+	// state and every key it leaves out holds its default there (as after
+	// an import, which reads the whole document), the plan keeps the state
+	// instead of showing an update that would change nothing.
+	SubsetDefaults map[string]any
+	OneOf          []string
 	// Default for an optional string, bool, int or string list ([]string)
 	// left out of configuration. Matching the server's own default makes
 	// removing the attribute restore it, on endpoints that leave an absent
@@ -284,6 +292,7 @@ var (
 	_ resource.Resource                   = &genericResource{}
 	_ resource.ResourceWithImportState    = &genericResource{}
 	_ resource.ResourceWithValidateConfig = &genericResource{}
+	_ resource.ResourceWithModifyPlan     = &genericResource{}
 )
 
 func genericFactory(s *gspec) func() resource.Resource {
@@ -463,6 +472,9 @@ func (r *genericResource) attribute(f *gfield) schema.Attribute {
 		var pm []planmodifier.String
 		if keep {
 			pm = append(pm, stringplanmodifier.UseStateForUnknown())
+		}
+		if f.Subset && f.SubsetDefaults != nil {
+			pm = append(pm, subsetKeepsState{f})
 		}
 		if replace {
 			if f.writeOnly() {
@@ -950,14 +962,30 @@ func jsonSubset(configured, server string) bool {
 }
 
 // jsonSubsetCanon is jsonSubset after canon (when set) has rewritten the
-// configured document, if it is an object.
+// configured document, if it is an object. A key canon drops from the
+// configured document (a value meaning "not set") still has to be unset on
+// the server: absent, or a value canon drops from the server's document too.
 func jsonSubsetCanon(configured, server string, canon func(map[string]any)) bool {
 	var a, b any
 	if json.Unmarshal([]byte(configured), &a) != nil || json.Unmarshal([]byte(server), &b) != nil {
 		return false
 	}
-	if m, ok := a.(map[string]any); ok && canon != nil {
-		canon(m)
+	if am, ok := a.(map[string]any); ok && canon != nil {
+		keys := slices.Collect(maps.Keys(am))
+		canon(am)
+		var setOnServer map[string]any
+		if bm, ok := b.(map[string]any); ok {
+			setOnServer = maps.Clone(bm)
+			canon(setOnServer)
+		}
+		for _, k := range keys {
+			if _, kept := am[k]; kept {
+				continue
+			}
+			if _, set := setOnServer[k]; set {
+				return false
+			}
+		}
 	}
 	return subsetOf(a, b)
 }
@@ -1532,4 +1560,80 @@ func sameInstant(a, b attr.Value) bool {
 	at, err1 := time.Parse(time.RFC3339Nano, as.ValueString())
 	bt, err2 := time.Parse(time.RFC3339Nano, bs.ValueString())
 	return err1 == nil && err2 == nil && at.Equal(bt)
+}
+
+// subsetKeepsState plans the state's document for a Subset value when the
+// configured one only leaves out keys that hold their defaults there.
+type subsetKeepsState struct{ f *gfield }
+
+func (m subsetKeepsState) Description(context.Context) string {
+	return "Keeps the stored document when the configured one matches it, leaving out only default values."
+}
+
+func (m subsetKeepsState) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
+
+func (m subsetKeepsState) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if !known(req.ConfigValue) || !known(req.StateValue) || req.ConfigValue.Equal(req.StateValue) {
+		return
+	}
+	if subsetOnlyDefaults(req.ConfigValue.ValueString(), req.StateValue.ValueString(), m.f.SubsetCanon, m.f.SubsetDefaults) {
+		resp.PlanValue = req.StateValue
+	}
+}
+
+// subsetOnlyDefaults reports whether the configured document matches the
+// stored one and every top-level key it leaves out is stored at its default.
+func subsetOnlyDefaults(configured, stored string, canon func(map[string]any), defaults map[string]any) bool {
+	var c, st map[string]any
+	if json.Unmarshal([]byte(configured), &c) != nil || json.Unmarshal([]byte(stored), &st) != nil || c == nil || st == nil {
+		return false
+	}
+	if !jsonSubsetCanon(configured, stored, canon) {
+		return false
+	}
+	for k, v := range st {
+		if _, set := c[k]; set {
+			continue
+		}
+		def, ok := defaults[k]
+		if !ok {
+			return false
+		}
+		a, _ := json.Marshal(v)
+		b, _ := json.Marshal(def)
+		if !jsonEqual(string(a), string(b)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ModifyPlan keeps the stored volatile values when a plan modifier (such as
+// subsetKeepsState) left every other value as stored. Terraform marks them
+// unknown before plan modifiers run, as soon as the configuration differs
+// from the state, which would plan an update that changes nothing.
+func (r *genericResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	plan := r.load(ctx, req.Plan.GetAttribute, &resp.Diagnostics)
+	state := r.load(ctx, req.State.GetAttribute, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() || !plan["id"].Equal(state["id"]) {
+		return
+	}
+	var restore []string
+	for i := range r.s.Fields {
+		f := &r.s.Fields[i]
+		pv, sv := plan[f.Name], state[f.Name]
+		if f.Volatile && pv.IsUnknown() {
+			restore = append(restore, f.Name)
+			continue
+		}
+		if !pv.Equal(sv) {
+			return
+		}
+	}
+	for _, name := range restore {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(name), state[name])...)
+	}
 }

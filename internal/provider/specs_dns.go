@@ -5,6 +5,10 @@ package provider
 
 import (
 	"net/http"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 // DNS providers, certificates and email sending.
@@ -131,11 +135,18 @@ var emailProviderSpec = &gspec{
 var emailDomainSpec = &gspec{
 	Name: "email_domain",
 	Desc: "A sending domain of a `temps_email_provider`. Publish `dns_records` in the zone, then Temps verifies it; " +
-		"authorize projects to send from it with `temps_email_domain_project`.",
+		"authorize projects to send from it with `temps_email_domain_project`. With `project_id`, the domain is registered " +
+		"for that project and granted to it (a project-scoped API key may do this for its own project); grant it to " +
+		"further projects with `temps_email_domain_project`.",
 	Perms: []string{"email_domains:read", "email_domains:create", "email_domains:delete"},
 	IDKey: "domain.id",
 	Fields: []gfield{
-		{Name: "provider_id", Kind: kInt, Required: true, Read: "domain.provider_id", Desc: "ID of the email provider."},
+		{Name: "provider_id", Kind: kInt, Optional: true, Read: "domain.provider_id",
+			Desc: "ID of the email provider. Required unless `project_id` is set, where it may be left out when exactly one " +
+				"active provider is configured. Changing it replaces the domain.", ForceNew: true},
+		{Name: "project_id", Kind: kInt, Clearable: true, CreateOnly: true, Path: true, Read: "-",
+			Desc: "Register the domain for this project and grant it the domain, through the project's endpoint. Needs Temps " +
+				"from 2026-11-28 on. Do not also declare a `temps_email_domain_project` for the same project."},
 		{Name: "domain", Kind: kString, Required: true, Read: "domain.domain", Desc: "Domain to send from."},
 		{Name: "status", Kind: kString, Computed: true, Volatile: true, Read: "domain.status", Desc: "Verification status."},
 		{Name: "verification_error", Kind: kString, Computed: true, Volatile: true, Read: "domain.verification_error",
@@ -143,9 +154,22 @@ var emailDomainSpec = &gspec{
 		{Name: "dns_records", Kind: kJSON, Computed: true, Volatile: true,
 			Desc: "Records to publish, as JSON (`jsondecode(...)`): type, name and value of each."},
 	},
-	Create: gop{Method: http.MethodPost, Path: "/email-domains"},
+	Create: gop{Method: http.MethodPost, PathFn: func(v gvals, _ string) string {
+		if p, ok := v["project_id"].(types.Int64); ok && known(p) {
+			return "/projects/" + scalarString(p) + "/email-domains"
+		}
+		return "/email-domains"
+	}},
 	Read:   gop{Path: "/email-domains/{id}"},
 	Delete: gop{Method: http.MethodDelete, Path: "/email-domains/{id}"},
+	Validate: func(v gvals, diags *diag.Diagnostics) {
+		provider, _ := v["provider_id"].(types.Int64)
+		project, _ := v["project_id"].(types.Int64)
+		if provider.IsNull() && project.IsNull() {
+			diags.AddAttributeError(path.Root("provider_id"), "Missing provider_id",
+				"provider_id is required for a domain registered for the whole instance (without project_id).")
+		}
+	},
 }
 
 var emailDomainProjectSpec = &gspec{

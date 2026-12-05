@@ -13,6 +13,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+
+	"github.com/gotempsh/terraform-provider-temps/internal/client"
 )
 
 const (
@@ -140,16 +142,87 @@ func TestUnitMonitorAcceptedStatusesOnCreateOldServer(t *testing.T) {
 	}}, h.monitorDestroyed())
 }
 
-// v0.1.0-beta.62 changes only check_path: a rename fails with what to do.
+// v0.1.0-beta.62 changes only check_path, which every PATCH must carry: a
+// rename or a new interval with the path unchanged resends the current path
+// and fails with what to do, not with the server's 422.
 func TestUnitMonitorRenameOnBeta62(t *testing.T) {
 	h := unitHarness(t)
 	h.fake.monitorRelease = "beta.62"
+	var id string
+	stored := func(name, path string) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			var m client.Monitor
+			h.fake.with(func() { m = *h.fake.monitors[mustID(id)] })
+			if m.Name != name || m.CheckPath == nil || *m.CheckPath != path {
+				return fmt.Errorf("monitor is %q on %v, want %q on %s", m.Name, m.CheckPath, name, path)
+			}
+			return nil
+		}
+	}
+	h.run([]resource.TestStep{
+		{Config: monitorConfig(h, "web", "/healthz"), ConfigPlanChecks: emptyPlanAfterApply(), Check: sameID(monitorAddr, &id)},
+		{
+			Config:           monitorConfig(h, "web", "/ready"),
+			ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.ComposeAggregateTestCheckFunc(sameID(monitorAddr, &id), stored("web", "/ready")),
+		},
+		{
+			Config:      monitorConfig(h, "web-renamed", "/ready"),
+			ExpectError: regexp.MustCompile(`(?s)kept its name.*beta\.63`),
+		},
+		{
+			Config:      monitorConfig(h, "web", "/ready", "check_interval_seconds = 90"),
+			ExpectError: regexp.MustCompile(`(?s)kept its check_interval_seconds.*beta\.63`),
+		},
+		{Config: monitorConfig(h, "web", "/ready"), PlanOnly: true, Check: stored("web", "/ready")},
+	}, h.monitorDestroyed())
+}
+
+// On beta.62 a monitor without a path cannot be renamed, and the provider
+// does not invent a path to get the PATCH accepted.
+func TestUnitMonitorRenameWithoutPathOnBeta62(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.monitorRelease = "beta.62"
+	cfg := func(name string) string {
+		return h.config(h.projectConfig("mon")+`
+resource "temps_monitor" "web" {
+  project_id     = temps_project.parent.id
+  environment_id = data.temps_environment.production.id
+  name           = %q
+  monitor_type   = "health"
+}`, name)
+	}
+	h.run([]resource.TestStep{
+		{Config: cfg("web"), ConfigPlanChecks: emptyPlanAfterApply()},
+		{Config: cfg("web-renamed"), ExpectError: regexp.MustCompile(`(?s)has no check_path.*beta\.63`)},
+		{Config: cfg("web"), PlanOnly: true, Check: func(*terraform.State) error {
+			var n int
+			h.fake.with(func() { n = h.fake.monitorPathWrites })
+			if n != 0 {
+				return fmt.Errorf("%d PATCHes sent a check_path", n)
+			}
+			return nil
+		}},
+	}, h.monitorDestroyed())
+}
+
+// Newer servers only get check_path when it changes: resending it would
+// discard probe results in flight.
+func TestUnitMonitorRenameKeepsPath(t *testing.T) {
+	h := unitHarness(t)
 	h.run([]resource.TestStep{
 		{Config: monitorConfig(h, "web", "/healthz"), ConfigPlanChecks: emptyPlanAfterApply()},
-		{Config: monitorConfig(h, "web", "/ready"), ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionUpdate)},
 		{
-			Config:      monitorConfig(h, "web-renamed", "/live"),
-			ExpectError: regexp.MustCompile(`(?s)kept its name.*beta\.63`),
+			Config:           monitorConfig(h, "web-renamed", "/healthz", "check_interval_seconds = 90"),
+			ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionUpdate),
+			Check: func(*terraform.State) error {
+				var n int
+				h.fake.with(func() { n = h.fake.monitorPathWrites })
+				if n != 0 {
+					return fmt.Errorf("%d PATCHes sent an unchanged check_path", n)
+				}
+				return nil
+			},
 		},
 	}, h.monitorDestroyed())
 }

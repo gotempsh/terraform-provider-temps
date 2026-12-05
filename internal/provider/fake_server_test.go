@@ -54,6 +54,8 @@ type fakeTemps struct {
 	// reschedule, no accepted statuses) or "beta.62" (PATCH changes only
 	// check_path, which it requires).
 	monitorRelease string
+	// monitorPathWrites counts monitor PATCHes that carried check_path.
+	monitorPathWrites int
 	// noEnvOverrides drops a service's env parameter like Temps before
 	// 2026-11-30, which has no container environment overrides.
 	noEnvOverrides bool
@@ -227,6 +229,10 @@ func (f *fakeTemps) routes() http.Handler {
 				return
 			}
 		}
+		if req.Preset == nil || *req.Preset == "" {
+			problem(w, 400, "Invalid Input", "Invalid preset: Unknown preset: ")
+			return
+		}
 		slug := strings.ToLower(req.Name)
 		if req.ExpectedSlug != nil {
 			slug = *req.ExpectedSlug
@@ -248,7 +254,7 @@ func (f *fakeTemps) routes() http.Handler {
 				pc = *req.PresetConfig
 				pc.Preset = *req.Preset
 			}
-			p.PresetConfig = &pc
+			p.PresetConfig = fakeSavePreset(p, pc)
 		}
 		ad := req.AutomaticDeploy != nil && *req.AutomaticDeploy
 		p.DeploymentConfig = client.DeploymentConfig{ExposedPort: req.ExposedPort, AutomaticDeploy: &ad}
@@ -310,7 +316,7 @@ func (f *fakeTemps) routes() http.Handler {
 				pc = *req.PresetConfig
 				pc.Preset = *req.Preset
 			}
-			p.PresetConfig = &pc
+			p.PresetConfig = fakeSavePreset(p, pc)
 		}
 		writeJSON(w, 200, p)
 	})
@@ -1032,9 +1038,13 @@ func (f *fakeTemps) routes() http.Handler {
 		}
 		var req client.UpdateMonitorRequest
 		_ = decode(r, &req)
+		if req.CheckPath != nil {
+			f.monitorPathWrites++
+		}
 		if f.monitorRelease == "beta.62" {
 			if req.CheckPath == nil {
-				problem(w, 422, "Unprocessable Entity", "missing field `check_path`")
+				// axum's plain-text Json rejection, as beta.62 sends it.
+				http.Error(w, "Failed to deserialize the JSON body into the target type: missing field `check_path` at line 1 column 22", http.StatusUnprocessableEntity)
 				return
 			}
 			m.CheckPath = req.CheckPath
@@ -1340,4 +1350,21 @@ func mergeEnv(cur map[string]string, update any) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// fakeSavePreset saves a preset configuration like Temps does: the project
+// type follows the preset, and settings the preset has no field for are
+// dropped. Only the presets the tests use are modelled.
+func fakeSavePreset(p *client.Project, pc client.PresetConfig) *client.PresetConfig {
+	switch pc.Preset {
+	case "vite", "docusaurus", "rsbuild", "react":
+		p.ProjectType = "static"
+		pc.BuildContext, pc.DockerfilePath = nil, nil
+	case "dockerfile":
+		p.ProjectType = "server"
+		pc.BuildCommand, pc.InstallCommand, pc.OutputDir = nil, nil, nil
+	default:
+		p.ProjectType = "server"
+	}
+	return &pc
 }

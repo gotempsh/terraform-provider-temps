@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -44,15 +45,9 @@ type customDomainModel struct {
 	Message       types.String `tfsdk:"message"`
 }
 
-// requiresReplaceWhenRemoved replaces the resource when an optional value is
-// removed from configuration, for attributes the API can set but not clear.
-func requiresReplaceWhenRemoved(description string) planmodifier.Int64 {
-	return int64planmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.Int64Request, resp *int64planmodifier.RequiresReplaceIfFuncResponse) {
-		resp.RequiresReplace = !req.StateValue.IsNull() && req.PlanValue.IsNull()
-	}, description, description)
-}
-
-// stringRequiresReplaceWhenRemoved is requiresReplaceWhenRemoved for strings.
+// stringRequiresReplaceWhenRemoved replaces the resource when an optional
+// value is removed from configuration, for attributes the API can set but not
+// clear.
 func stringRequiresReplaceWhenRemoved(description string) planmodifier.String {
 	return stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 		resp.RequiresReplace = !req.StateValue.IsNull() && req.PlanValue.IsNull()
@@ -85,12 +80,11 @@ func (r *customDomainResource) Schema(_ context.Context, _ resource.SchemaReques
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)}},
 			"status_code": schema.Int64Attribute{Optional: true,
 				MarkdownDescription: "HTTP status of the redirect: 301, 302, 303, 307 or 308. Requires `redirect_to`. " +
-					"The API cannot clear it, so removing it replaces the domain.",
+					"Removing it clears it in place on Temps from 2026-11-28 on; older servers keep it, and the apply fails saying so.",
 				Validators: []validator.Int64{
 					int64validator.OneOf(redirectCode...),
 					int64validator.AlsoRequires(path.MatchRoot("redirect_to")),
-				},
-				PlanModifiers: []planmodifier.Int64{requiresReplaceWhenRemoved("Temps cannot clear a redirect status code in place.")}},
+				}},
 			"branch": schema.StringAttribute{Optional: true, MarkdownDescription: "Git branch whose preview this domain serves.",
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
 			"service_name": schema.StringAttribute{Optional: true,
@@ -126,7 +120,7 @@ func (r *customDomainResource) Create(ctx context.Context, req resource.CreateRe
 	pid := plan.ProjectID.ValueInt64()
 	d, err := r.client.CreateCustomDomain(ctx, pid, client.CustomDomainRequest{
 		Domain: strPtr(plan.Domain), EnvironmentID: int64Ptr(plan.EnvironmentID), RedirectTo: strPtr(plan.RedirectTo),
-		StatusCode: int64Ptr(plan.StatusCode), Branch: strPtr(plan.Branch), ServiceName: strPtr(plan.ServiceName),
+		StatusCode: client.ValueOf(int64Ptr(plan.StatusCode)), Branch: strPtr(plan.Branch), ServiceName: strPtr(plan.ServiceName),
 	})
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to add custom domain "+plan.Domain.String()+" to project "+formatID(pid), err, customDomainPermissions)
@@ -183,17 +177,29 @@ func (r *customDomainResource) Update(ctx context.Context, req resource.UpdateRe
 		resp.Diagnostics.AddError("Invalid temps_custom_domain ID", err.Error())
 		return
 	}
-	d, err := r.client.UpdateCustomDomain(ctx, plan.ProjectID.ValueInt64(), id, client.CustomDomainRequest{
+	body := client.CustomDomainRequest{
 		Domain: strPtr(plan.Domain), EnvironmentID: int64Ptr(plan.EnvironmentID),
-		RedirectTo: clearable(plan.RedirectTo, state.RedirectTo), StatusCode: int64Ptr(plan.StatusCode),
+		RedirectTo: clearable(plan.RedirectTo, state.RedirectTo), StatusCode: client.ValueOf(int64Ptr(plan.StatusCode)),
 		Branch: clearable(plan.Branch, state.Branch), ServiceName: clearable(plan.ServiceName, state.ServiceName),
-	})
+	}
+	clearing := plan.StatusCode.IsNull() && !state.StatusCode.IsNull()
+	if clearing {
+		body.StatusCode = client.Null[int64]()
+	}
+	d, err := r.client.UpdateCustomDomain(ctx, plan.ProjectID.ValueInt64(), id, body)
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to update custom domain "+formatID(id), err, customDomainPermissions)
 		return
 	}
 	plan.fromAPI(d)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if clearing && d.StatusCode != nil {
+		// A server before 2026-11-28 ignores the null; state now holds the
+		// kept code, so the next plan tries again.
+		resp.Diagnostics.AddError("Temps kept the redirect status code",
+			fmt.Sprintf("Custom domain %d still redirects with status %d: clearing it in place needs a Temps server from 2026-11-28 on. "+
+				"Upgrade Temps, or replace the domain with terraform apply -replace.", id, *d.StatusCode))
+	}
 }
 
 func (r *customDomainResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

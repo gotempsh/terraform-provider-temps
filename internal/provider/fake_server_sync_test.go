@@ -59,6 +59,15 @@ func checkWithDefaults(c map[string]any) (map[string]any, error) {
 		if _, ok := out["expected_status"]; !ok {
 			out["expected_status"] = []any{}
 		}
+		if kw, set := out["keyword"]; set && kw != nil {
+			m, ok := kw.(map[string]any)
+			if _, hasText := m["text"].(string); !ok || !hasText {
+				return nil, fmt.Errorf("check: missing field `text`")
+			}
+			if _, ok := m["present"]; !ok {
+				m["present"] = true
+			}
+		}
 		for _, k := range []string{"degraded_after_ms", "keyword", "timeout_ms"} {
 			if _, ok := out[k]; !ok {
 				out[k] = nil // unset settings come back as null
@@ -123,6 +132,9 @@ func (f *moreFake) targetMonitorRoutes(h moreHandler, st *syncState) {
 		}
 		if v, ok := b["probe_from_nodes"].(bool); ok {
 			m["probe_from_nodes"] = v
+		}
+		if v, ok := b["is_active"].(bool); ok {
+			m["is_active"] = v
 		}
 		if req, ok := b["request"]; ok && req != nil {
 			view["header_names"] = headerNames(req)

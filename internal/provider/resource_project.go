@@ -5,6 +5,8 @@ package provider
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -25,9 +27,95 @@ import (
 var projectPermissions = []string{"projects:create", "projects:read", "projects:write", "projects:delete"}
 
 var (
-	_ resource.Resource                = &projectResource{}
-	_ resource.ResourceWithImportState = &projectResource{}
+	_ resource.Resource                   = &projectResource{}
+	_ resource.ResourceWithImportState    = &projectResource{}
+	_ resource.ResourceWithValidateConfig = &projectResource{}
+	_ resource.ResourceWithModifyPlan     = &projectResource{}
 )
+
+// ModifyPlan refuses to create a project without a preset: Temps answers
+// "Invalid preset: Unknown preset: " to one, after the plan was accepted.
+func (r *projectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var preset types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("preset"), &preset)...)
+	if preset.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("preset"), "Missing preset",
+			"Temps needs a preset to create a project: set preset, for example to \"dockerfile\" for a project that builds "+
+				"from its Dockerfile or deploys a prebuilt image, or \"nixpacks\" to detect the build.")
+	}
+}
+
+// presetBuildSettings lists, for each preset Temps knows, which build
+// settings its configuration has. Temps drops the others when it saves the
+// preset, so configuring one for a preset without it can never apply.
+// Presets missing here are not checked.
+var presetBuildSettings = map[string][]string{
+	"nextjs": {"install_command", "build_command", "output_dir"}, "vite": {"install_command", "build_command", "output_dir"},
+	"astro": {"install_command", "build_command", "output_dir"}, "nuxt": {"install_command", "build_command", "output_dir"},
+	"sveltekit": {"install_command", "build_command", "output_dir"}, "angular": {"install_command", "build_command", "output_dir"},
+	"vue": {"install_command", "build_command", "output_dir"}, "react": {"install_command", "build_command", "output_dir"},
+	"docusaurus": {"install_command", "build_command", "output_dir"}, "rsbuild": {"install_command", "build_command", "output_dir"},
+	"remix": {"install_command", "build_command"}, "solidstart": {"install_command", "build_command"},
+	"nodejs": {"install_command", "build_command"},
+	"rails":  {"build_command"}, "go": {"build_command"}, "rust": {"build_command"}, "java": {"build_command"},
+	"laravel":    {"build_command"},
+	"dockerfile": {"dockerfile_path", "build_context"},
+	"python":     {}, "fastapi": {}, "flask": {}, "django": {}, "docker-compose": {}, "nixpacks": {}, "static": {},
+}
+
+// presetChangesType makes project_type unknown when the preset changes: Temps
+// derives it from the preset.
+type presetChangesType struct{}
+
+func (presetChangesType) Description(context.Context) string {
+	return "Unknown when preset changes, otherwise the value in state."
+}
+func (m presetChangesType) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
+func (presetChangesType) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.StateValue.IsNull() || !req.PlanValue.IsUnknown() {
+		return
+	}
+	var planned, prior types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("preset"), &planned)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("preset"), &prior)...)
+	if planned.IsUnknown() || !planned.Equal(prior) {
+		return
+	}
+	resp.PlanValue = req.StateValue
+}
+
+func (r *projectResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var cfg projectModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() || !known(cfg.Preset) {
+		return
+	}
+	preset := cfg.Preset.ValueString()
+	allowed, checked := presetBuildSettings[preset]
+	if !checked {
+		return
+	}
+	for _, setting := range []struct {
+		name string
+		v    types.String
+	}{{"build_command", cfg.BuildCommand}, {"install_command", cfg.InstallCommand}, {"output_dir", cfg.OutputDir},
+		{"build_context", cfg.BuildContext}, {"dockerfile_path", cfg.DockerfilePath}} {
+		name := setting.name
+		if setting.v.IsNull() || slices.Contains(allowed, name) {
+			continue
+		}
+		have := "none of the build settings"
+		if len(allowed) > 0 {
+			have = "only `" + joinTicks(allowed) + "`"
+		}
+		resp.Diagnostics.AddAttributeError(path.Root(name), "Setting not used by preset "+preset,
+			fmt.Sprintf("The %s preset has %s, and Temps drops %s when it saves the preset. Remove %s, or choose a preset that uses it.",
+				preset, have, name, name))
+	}
+}
 
 type projectResource struct{ resourceBase }
 
@@ -109,7 +197,8 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"preset": schema.StringAttribute{
 				Optional: true, Computed: true, PlanModifiers: keep,
-				MarkdownDescription: "Build preset, for example `dockerfile`, `nixpacks`, `vite` or `nextjs`.",
+				MarkdownDescription: "Build preset, for example `dockerfile`, `nixpacks`, `vite` or `nextjs`. Required to create a project; an imported project reads it from Temps. Changes in place; Temps derives `project_type` from it. " +
+					"Each preset uses only some of the build settings below; setting one the preset does not use is an error.",
 			},
 			"build_command":   schema.StringAttribute{Optional: true, MarkdownDescription: "Build command override (presets that build with a package manager)."},
 			"install_command": schema.StringAttribute{Optional: true, MarkdownDescription: "Install command override."},
@@ -133,8 +222,8 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"project_type": schema.StringAttribute{
-				Computed: true, PlanModifiers: keep,
-				MarkdownDescription: "Kind of project Temps derived from the preset (`server`, `static`, ...).",
+				Computed: true, PlanModifiers: []planmodifier.String{presetChangesType{}},
+				MarkdownDescription: "Kind of project Temps derived from the preset (`server`, `static`, ...). Known after apply when `preset` changes.",
 			},
 		},
 	}

@@ -55,8 +55,8 @@ resource "temps_error_alert_rule" "burst" {
 
 - `cooldown_minutes` (Number) Minimum minutes between notifications for the same rule and error. Defaults to `30`.
 - `enabled` (Boolean) Whether the rule fires. Defaults to `true`.
-- `environment_id` (Number) Only fire for errors in this environment of the project. Removing it replaces the rule.
-- `error_type` (String) Only fire for errors of this type, compared without case, for example `TypeError`. Removing it replaces the rule.
+- `environment_id` (Number) Only fire for errors in this environment of the project. Removing it removes the filter in place on Temps from 2026-11-28 on; older servers keep it, and the apply fails saying so.
+- `error_type` (String) Only fire for errors of this type, compared without case, for example `TypeError`. Removing it removes the filter in place on Temps from 2026-11-28 on; older servers keep it, and the apply fails saying so.
 - `priority` (String) Notification priority: `Low`, `Normal`, `High` (the default) or `Critical`.
 - `trigger_config` (String) Trigger settings as JSON. `frequency` needs `count` and `window_minutes` (`jsonencode({ count = 100, window_minutes = 60 })`); `user_count` needs `threshold`; the others take `{}`.
 

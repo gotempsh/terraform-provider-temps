@@ -234,7 +234,7 @@ func (f *fakeTemps) alertRoutes(h func(string, func(http.ResponseWriter, *http.R
 		var req client.ErrorAlertRuleRequest
 		_ = decode(r, &req)
 		rule := &client.ErrorAlertRule{ID: f.nextID(), ProjectID: pid, Name: req.Name, TriggerType: req.TriggerType,
-			TriggerConfig: reencode(req.TriggerConfig), EnvironmentFilter: req.EnvironmentFilter, ErrorLevelFilter: req.ErrorLevelFilter,
+			TriggerConfig: reencode(req.TriggerConfig), EnvironmentFilter: req.EnvironmentFilter.Ptr(), ErrorLevelFilter: req.ErrorLevelFilter.Ptr(),
 			NotificationPriority: req.NotificationPriority, CooldownMinutes: req.CooldownMinutes, Enabled: req.Enabled}
 		a.rules[rule.ID] = rule
 		writeJSON(w, 201, rule)
@@ -260,11 +260,12 @@ func (f *fakeTemps) alertRoutes(h func(string, func(http.ResponseWriter, *http.R
 		var req client.ErrorAlertRuleRequest
 		_ = decode(r, &req)
 		rule.Name, rule.TriggerType, rule.TriggerConfig = req.Name, req.TriggerType, reencode(req.TriggerConfig)
-		if req.EnvironmentFilter != nil {
-			rule.EnvironmentFilter = req.EnvironmentFilter
+		// Omitted keeps a filter; null removes it on Temps from 2026-11-28 on.
+		if !req.EnvironmentFilter.IsZero() && (req.EnvironmentFilter.Ptr() != nil || !f.x.legacyClears) {
+			rule.EnvironmentFilter = req.EnvironmentFilter.Ptr()
 		}
-		if req.ErrorLevelFilter != nil {
-			rule.ErrorLevelFilter = req.ErrorLevelFilter
+		if !req.ErrorLevelFilter.IsZero() && (req.ErrorLevelFilter.Ptr() != nil || !f.x.legacyClears) {
+			rule.ErrorLevelFilter = req.ErrorLevelFilter.Ptr()
 		}
 		rule.NotificationPriority, rule.CooldownMinutes, rule.Enabled = req.NotificationPriority, req.CooldownMinutes, req.Enabled
 		writeJSON(w, 200, rule)

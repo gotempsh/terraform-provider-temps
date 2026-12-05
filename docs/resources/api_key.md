@@ -26,7 +26,9 @@ Required API key permissions: `api_keys:read`, `api_keys:create`, `api_keys:writ
 
 ```terraform
 resource "temps_project" "web" {
-  name = "web"
+  name        = "web"
+  source_type = "docker_image"
+  preset      = "dockerfile"
 }
 
 # A key for a CI job that only reads deployments of one project.

@@ -41,6 +41,24 @@ type fakeExtra struct {
 	// a route, as released servers up to v0.1.0-beta.65 do. By default that
 	// is a 409, as in Temps from 2026-11-28 on.
 	legacyRoutes bool
+	// legacyFlags ignores ?purge=true like releases before 2026-11-28,
+	// which only archive.
+	legacyFlags bool
+	// legacyReveal has no group variable reveal endpoint, like releases
+	// before 2026-11-28.
+	legacyReveal bool
+	// legacyIPRevision has no IP access policy revisions, like releases
+	// before 2026-11-28.
+	legacyIPRevision bool
+	// legacyClears ignores null for a webhook secret, error alert rule
+	// filters and a custom domain status code, like releases before
+	// 2026-11-28, which cannot clear them in place.
+	legacyClears bool
+	// ipSavedElsewhere makes the next IP access save find the policy saved
+	// again since it was read.
+	ipSavedElsewhere bool
+	// ipExpected records the expected_revision of each accepted save.
+	ipExpected []*int64
 }
 
 type fakeGroupVar struct {
@@ -117,7 +135,7 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 			problem(w, 400, "Invalid Domain", fmt.Sprintf("Environment %d does not belong to project %d", *req.EnvironmentID, pid))
 			return
 		}
-		d := &client.CustomDomain{ID: f.nextID(), ProjectID: pid, Domain: name, RedirectTo: req.RedirectTo, StatusCode: req.StatusCode,
+		d := &client.CustomDomain{ID: f.nextID(), ProjectID: pid, Domain: name, RedirectTo: req.RedirectTo, StatusCode: req.StatusCode.Ptr(),
 			Branch: req.Branch, ServiceName: req.ServiceName, Status: "pending"}
 		d.Environment = &struct {
 			ID   int64  `json:"id"`
@@ -165,8 +183,11 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		clear(&d.RedirectTo, req.RedirectTo)
 		clear(&d.Branch, req.Branch)
 		clear(&d.ServiceName, req.ServiceName)
-		if req.StatusCode != nil { // like Temps, there is no way to clear it
-			d.StatusCode = req.StatusCode
+		switch {
+		case req.StatusCode.Ptr() != nil:
+			d.StatusCode = req.StatusCode.Ptr()
+		case req.StatusCode.IsNull() && !x.legacyClears: // Temps from 2026-11-28 clears it
+			d.StatusCode = nil
 		}
 		writeJSON(w, 200, d)
 	})
@@ -192,8 +213,8 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		var req client.WebhookRequest
 		_ = decode(r, &req)
 		wh := &fakeWebhook{w: client.Webhook{ID: f.nextID(), ProjectID: pid, URL: *req.URL, Events: *req.Events, Enabled: req.Enabled == nil || *req.Enabled}}
-		if req.Secret != nil {
-			wh.secret, wh.w.HasSecret = *req.Secret, true
+		if v := req.Secret.Ptr(); v != nil {
+			wh.secret, wh.w.HasSecret = *v, true
 		}
 		x.webhooks[wh.w.ID] = wh
 		writeJSON(w, 201, wh.w)
@@ -227,8 +248,11 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		if req.Enabled != nil {
 			wh.w.Enabled = *req.Enabled
 		}
-		if req.Secret != nil {
-			wh.secret, wh.w.HasSecret = *req.Secret, true
+		switch {
+		case req.Secret.Ptr() != nil:
+			wh.secret, wh.w.HasSecret = *req.Secret.Ptr(), true
+		case req.Secret.IsNull() && !x.legacyClears: // Temps from 2026-11-28 removes it
+			wh.secret, wh.w.HasSecret = "", false
 		}
 		writeJSON(w, 200, wh.w)
 	})
@@ -289,10 +313,28 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		writeJSON(w, 200, fl)
 	})
 	h("DELETE /api/projects/{pid}/flags/{key}", func(w http.ResponseWriter, r *http.Request) {
-		if fl := flag(w, r); fl != nil {
-			fl.ArchivedAt = ptr("2026-01-01T00:00:00Z")
-			writeJSON(w, 200, map[string]any{"key": fl.Key, "archived_at": fl.ArchivedAt})
+		fl := flag(w, r)
+		if fl == nil {
+			return
 		}
+		if r.URL.Query().Get("purge") == "true" && !x.legacyFlags {
+			if fl.ArchivedAt == nil {
+				problem(w, 409, "Feature Flag Not Archived", fmt.Sprintf("Feature flag '%s' in project %s is not archived; archive it with "+
+					"DELETE /projects/%s/flags/%s before purging it", fl.Key, r.PathValue("pid"), r.PathValue("pid"), fl.Key))
+				return
+			}
+			delete(x.flags, fmt.Sprintf("%d/%s", pathID(r, "pid"), fl.Key))
+			writeJSON(w, 200, map[string]any{"key": fl.Key, "archived_at": fl.ArchivedAt, "purged": true})
+			return
+		}
+		if fl.ArchivedAt == nil {
+			fl.ArchivedAt = ptr("2026-01-01T00:00:00Z")
+		}
+		body := map[string]any{"key": fl.Key, "archived_at": fl.ArchivedAt}
+		if !x.legacyFlags {
+			body["purged"] = false
+		}
+		writeJSON(w, 200, body)
 	})
 	h("POST /api/projects/{pid}/flags/{key}/restore", func(w http.ResponseWriter, r *http.Request) {
 		if fl := flag(w, r); fl != nil {
@@ -343,7 +385,11 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 			writeJSON(w, 200, p)
 			return
 		}
-		writeJSON(w, 200, client.IPAccessPolicy{ProjectID: pid, EnvironmentID: env, Mode: "disabled", CIDRs: []client.IPAccessCIDR{}, Warnings: []string{}})
+		p := client.IPAccessPolicy{ProjectID: pid, EnvironmentID: env, Mode: "disabled", CIDRs: []client.IPAccessCIDR{}, Warnings: []string{}}
+		if !x.legacyIPRevision {
+			p.Revision = ptr(int64(0))
+		}
+		writeJSON(w, 200, p)
 	}
 	putIP := func(w http.ResponseWriter, r *http.Request) {
 		k, pid, env := ipKey(r)
@@ -366,7 +412,24 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 			problem(w, 409, "Policy Would Lock You Out", "Saving this policy would block your current address "+x.callerIP+"; resubmit with acknowledge_lockout=true")
 			return
 		}
+		var stored int64
+		if old, ok := x.ipAccess[k]; ok && old.Revision != nil {
+			if x.ipSavedElsewhere { // someone saved between our read and this write
+				x.ipSavedElsewhere = false
+				old.Revision = ptr(*old.Revision + 1)
+			}
+			stored = *old.Revision
+		}
+		if req.ExpectedRevision != nil && !x.legacyIPRevision && *req.ExpectedRevision != stored {
+			problem(w, 409, "Policy Changed Since Read", fmt.Sprintf("The IP access policy for project %d was saved again since it was read "+
+				"(expected revision %d, stored revision %d); reload it and apply the change to what is stored now", pid, *req.ExpectedRevision, stored))
+			return
+		}
+		x.ipExpected = append(x.ipExpected, req.ExpectedRevision)
 		p := &client.IPAccessPolicy{ProjectID: pid, EnvironmentID: env, Configured: true, Mode: req.Mode, CIDRs: req.CIDRs, Warnings: []string{}}
+		if !x.legacyIPRevision {
+			p.Revision = ptr(stored + 1)
+		}
 		x.ipAccess[k] = p
 		writeJSON(w, 200, p)
 	}
@@ -609,6 +672,18 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		a.Role = req.Role
 		writeJSON(w, 201, a)
 	})
+	h("GET /api/projects/{pid}/access/{team}", func(w http.ResponseWriter, r *http.Request) {
+		if x.legacyAccess { // the route only has DELETE: a bare 405
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		a, ok := x.access[fmt.Sprintf("%d/%d", pathID(r, "pid"), pathID(r, "team"))]
+		if !ok {
+			problem(w, 404, "Resource Not Found", "Project "+r.PathValue("pid")+" has no access grant for team "+r.PathValue("team"))
+			return
+		}
+		writeJSON(w, 200, a)
+	})
 	h("PATCH /api/projects/{pid}/access/{team}", func(w http.ResponseWriter, r *http.Request) {
 		if x.legacyAccess { // no such route: a bare 405
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -805,6 +880,21 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		}
 		return nil
 	}
+	h("GET /api/project-groups/{gid}/env-vars/{vid}/value", func(w http.ResponseWriter, r *http.Request) {
+		if x.legacyReveal { // no such route
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		v := groupVar(w, r)
+		if v == nil {
+			return
+		}
+		if v.v.IsSecret {
+			problem(w, 403, "Forbidden", "Variable "+r.PathValue("vid")+" is secret; its value is write-only")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"value": v.value})
+	})
 	h("PATCH /api/project-groups/{gid}/env-vars/{vid}", func(w http.ResponseWriter, r *http.Request) {
 		v := groupVar(w, r)
 		if v == nil {

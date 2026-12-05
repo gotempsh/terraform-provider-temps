@@ -572,6 +572,27 @@ func TestGenericJSONHelpers(t *testing.T) {
 	}
 }
 
+// A filter written at its "not set" value matches a server that leaves it
+// out or unset, but not one where it was changed outside Terraform.
+func TestJSONSubsetCanonKeepsDroppedKeys(t *testing.T) {
+	for _, tc := range []struct {
+		configured, server string
+		want               bool
+	}{
+		{`{"source":"collected","envs":[]}`, `{}`, true},
+		{`{"source":"collected","envs":[]}`, `{"source":"collected","envs":null}`, true},
+		{`{"source":"collected","envs":[]}`, `{"envs":[]}`, true},
+		{`{"source":"collected"}`, `{"source":"application"}`, false},
+		{`{"envs":[]}`, `{"envs":["production"]}`, false},
+		{`{"levels":["ERROR"],"envs":[]}`, `{"levels":["ERROR"],"envs":["production"]}`, false},
+		{`{"levels":["ERROR"]}`, `{"levels":["ERROR"],"source":"application"}`, true},
+	} {
+		if got := jsonSubsetCanon(tc.configured, tc.server, dropUnsetLogFilters); got != tc.want {
+			t.Errorf("jsonSubsetCanon(%s, %s) = %v, want %v", tc.configured, tc.server, got, tc.want)
+		}
+	}
+}
+
 func TestGenericRenderPathEscapes(t *testing.T) {
 	v := gvals{}
 	got := renderPath("/dns-providers/{id}/domains/{id}", v, "a b/c")

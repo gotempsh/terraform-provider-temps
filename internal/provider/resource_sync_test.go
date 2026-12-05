@@ -127,6 +127,111 @@ func TestUnitTargetMonitorDrift(t *testing.T) {
 	}, nil)
 }
 
+// The keyword assertion of the documented example: Temps needs `text`.
+func TestUnitTargetMonitorKeyword(t *testing.T) {
+	f := newMoreFake(t)
+	runEngine(t, []resource.TestStep{
+		{
+			Config:      targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", keyword = { contains = "ok" } }`, ""),
+			ExpectError: regexp.MustCompile(`missing\s+field\s+.text.`),
+		},
+		{
+			Config:           targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", expected_status = ["2xx"], keyword = { text = "ok" } }`, ""),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+		},
+	}, nil)
+}
+
+// An imported monitor reads every setting Temps stored, defaults included;
+// a configuration that leaves the defaults out imports without a change.
+func TestUnitTargetMonitorImportKeepsDefaults(t *testing.T) {
+	for name, check := range map[string]string{
+		"http": `{ kind = "http", expected_status = ["2xx"] }`,
+		"bare": `{ kind = "http" }`,
+		"dns":  `{ kind = "dns", record_type = "A" }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMoreFake(t)
+			cfg := targetConfig(f, "API", "https://api.example.com/health", check, "")
+			runEngine(t, []resource.TestStep{
+				{Config: cfg},
+				{
+					Config: cfg, ResourceName: targetAddr, ImportState: true, ImportStateKind: resource.ImportBlockWithID,
+					ImportPlanChecks: resource.ImportPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(targetAddr, plancheck.ResourceActionNoop),
+					}},
+				},
+			}, nil)
+		})
+	}
+}
+
+// Leaving out a setting stored at a value other than its default still
+// changes it, after an import too.
+func TestUnitTargetMonitorImportedSettingRemoved(t *testing.T) {
+	f := newMoreFake(t)
+	full := targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", method = "HEAD", expected_status = ["2xx"] }`, "")
+	runEngine(t, []resource.TestStep{
+		{Config: full},
+		{
+			Config:       targetConfig(f, "API", "https://api.example.com/health", `{ kind = "http", expected_status = ["2xx"] }`, ""),
+			ResourceName: targetAddr, ImportState: true, ImportStateKind: resource.ImportBlockWithID,
+			ExpectError: regexp.MustCompile(`expected a no-op import operation, got "\[update\]"|expected a no-op import operation`),
+		},
+	}, nil)
+}
+
+// A target monitor can be created paused, resumed and paused again in place;
+// pausing it outside Terraform shows as a change.
+func TestUnitTargetMonitorPause(t *testing.T) {
+	f := newMoreFake(t)
+	var id string
+	active := func(want bool) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			var got any
+			f.with(func() {
+				for _, m := range f.sync.targets {
+					got = m["is_active"]
+				}
+			})
+			if got != want {
+				return fmt.Errorf("monitor is_active = %v, want %t", got, want)
+			}
+			return nil
+		}
+	}
+	check := `{ kind = "tcp" }`
+	runEngine(t, []resource.TestStep{
+		{
+			Config:           targetConfig(f, "DB", "db.example.com:5432", check, "is_active = false"),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check: resource.ComposeAggregateTestCheckFunc(sameID(targetAddr, &id), active(false),
+				resource.TestCheckResourceAttr(targetAddr, "is_active", "false")),
+		},
+		{ResourceName: targetAddr, ImportState: true, ImportStateVerify: true},
+		{
+			Config:           targetConfig(f, "DB", "db.example.com:5432", check, ""),
+			ConfigPlanChecks: expectAction(targetAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.ComposeAggregateTestCheckFunc(sameID(targetAddr, &id), active(true)),
+		},
+		{
+			PreConfig: func() {
+				f.with(func() {
+					for _, m := range f.sync.targets {
+						m["is_active"] = false
+					}
+				})
+			},
+			Config:           targetConfig(f, "DB", "db.example.com:5432", check, ""),
+			ConfigPlanChecks: expectAction(targetAddr, plancheck.ResourceActionUpdate),
+			Check:            active(true),
+		},
+	}, nil)
+	if b := f.body("POST /api/projects/8/monitors/targets"); b["is_active"] != nil {
+		t.Fatalf("create sent is_active %v", b["is_active"])
+	}
+}
+
 // --------------------------------------------------------- log saved search
 
 const searchAddr = "temps_log_saved_search.errors"
@@ -203,7 +308,59 @@ func TestUnitLogSavedSearch(t *testing.T) {
 			ConfigPlanChecks: emptyPlanAfterApply(),
 			Check:            sameID(searchAddr, &id),
 		},
+		{
+			// Those explicit defaults are still compared: changing them
+			// outside Terraform shows up as drift and is put back.
+			PreConfig: func() {
+				f.with(func() {
+					for _, s := range f.sync.searches {
+						s["query"].(map[string]any)["source"] = "application"
+					}
+				})
+			},
+			Config:             searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		},
+		{
+			Config:           searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			ConfigPlanChecks: expectAction(searchAddr, plancheck.ResourceActionUpdate),
+			Check:            searchSource(f, "collected"),
+		},
+		{
+			PreConfig: func() {
+				f.with(func() {
+					for _, s := range f.sync.searches {
+						s["query"].(map[string]any)["envs"] = []any{"production"}
+					}
+				})
+			},
+			Config:             searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		},
+		{
+			Config:           searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			ConfigPlanChecks: expectAction(searchAddr, plancheck.ResourceActionUpdate),
+		},
+		{Config: searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`), PlanOnly: true},
 	}, emptyCheck("saved searches", func() (n int) { f.with(func() { n = len(f.sync.searches) }); return }))
+}
+
+// searchSource checks the source filter Temps stores for the only search.
+func searchSource(f *moreFake, want string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		var got any
+		f.with(func() {
+			for _, s := range f.sync.searches {
+				got = s["query"].(map[string]any)["source"]
+			}
+		})
+		if got != want {
+			return fmt.Errorf("stored source is %v, want %s", got, want)
+		}
+		return nil
+	}
 }
 
 // --------------------------------------------------------- egress recording

@@ -97,10 +97,9 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"enabled": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(true),
 				MarkdownDescription: "Whether deliveries are sent. Defaults to `true`."},
 			"secret": schema.StringAttribute{Optional: true, Sensitive: true,
-				MarkdownDescription: "Key used to sign each delivery. Write-only on the server; the API cannot remove it once set, " +
-					"so removing it replaces the webhook.",
-				Validators:    []validator.String{stringvalidator.LengthAtLeast(1)},
-				PlanModifiers: []planmodifier.String{stringRequiresReplaceWhenRemoved("Temps cannot remove a webhook secret in place.")}},
+				MarkdownDescription: "Key used to sign each delivery. Write-only on the server. Removing it removes the secret " +
+					"in place on Temps from 2026-11-28 on; older servers keep it, and the apply fails saying so.",
+				Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
 			"has_secret": schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether the server holds a signing secret."},
 		},
 	}
@@ -135,7 +134,7 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 	pid := plan.ProjectID.ValueInt64()
 	w, err := r.client.CreateWebhook(ctx, pid, client.WebhookRequest{
-		URL: strPtr(plan.URL), Events: &events, Enabled: boolPtr(plan.Enabled), Secret: strPtr(plan.Secret),
+		URL: strPtr(plan.URL), Events: &events, Enabled: boolPtr(plan.Enabled), Secret: client.ValueOf(strPtr(plan.Secret)),
 	})
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to create webhook for project "+formatID(pid), err, webhookPermissions)
@@ -191,8 +190,12 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	body := client.WebhookRequest{URL: strPtr(plan.URL), Events: &events, Enabled: boolPtr(plan.Enabled)}
-	if !plan.Secret.Equal(state.Secret) {
-		body.Secret = strPtr(plan.Secret)
+	removing := plan.Secret.IsNull() && !state.Secret.IsNull()
+	switch {
+	case removing:
+		body.Secret = client.Null[string]()
+	case !plan.Secret.Equal(state.Secret):
+		body.Secret = client.ValueOf(strPtr(plan.Secret))
 	}
 	w, err := r.client.UpdateWebhook(ctx, plan.ProjectID.ValueInt64(), id, body)
 	if err != nil {
@@ -200,6 +203,16 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	plan.fromAPI(w)
+	if removing && w.HasSecret {
+		// A server before 2026-11-28 ignores the null: keep the secret in
+		// state so the next plan tries again.
+		plan.Secret = state.Secret
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+		resp.Diagnostics.AddError("Temps kept the webhook secret",
+			fmt.Sprintf("Webhook %d still has its signing secret: removing it in place needs a Temps server from 2026-11-28 on. "+
+				"Upgrade Temps, or replace the webhook with terraform apply -replace.", id))
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

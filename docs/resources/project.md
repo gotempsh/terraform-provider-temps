@@ -53,7 +53,7 @@ resource "temps_project" "web" {
 - `is_public_repo` (Boolean) Whether the repository is public (cloned without credentials). Changing it replaces the project.
 - `main_branch` (String) Branch deployed to production.
 - `output_dir` (String) Build output directory (static presets).
-- `preset` (String) Build preset, for example `dockerfile`, `nixpacks`, `vite` or `nextjs`.
+- `preset` (String) Build preset, for example `dockerfile`, `nixpacks`, `vite` or `nextjs`. Required to create a project; an imported project reads it from Temps. Changes in place; Temps derives `project_type` from it. Each preset uses only some of the build settings below; setting one the preset does not use is an error.
 - `repo_name` (String) Repository name.
 - `repo_owner` (String) Repository owner or group.
 - `slug` (String) URL slug used in environment hostnames. Derived from `name` when omitted.
@@ -62,7 +62,7 @@ resource "temps_project" "web" {
 ### Read-Only
 
 - `id` (String) Numeric project ID.
-- `project_type` (String) Kind of project Temps derived from the preset (`server`, `static`, ...).
+- `project_type` (String) Kind of project Temps derived from the preset (`server`, `static`, ...). Known after apply when `preset` changes.
 
 ## Import
 

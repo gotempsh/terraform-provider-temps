@@ -264,9 +264,11 @@ var targetMonitorSpec = &gspec{
 				"name for `dns`. It must have a public address."},
 		{Name: "check", Kind: kJSON, Required: true, Subset: true, Read: "check.check",
 			Desc: "How to check it, one shape per `kind`: `jsonencode({ kind = \"http\", method = \"GET\", expected_status = " +
-				"[\"2xx\"], keyword = { contains = \"ok\" } })`, `jsonencode({ kind = \"tcp\" })`, `jsonencode({ kind = \"tls\", " +
+				"[\"2xx\"], keyword = { text = \"ok\" } })`, `jsonencode({ kind = \"tcp\" })`, `jsonencode({ kind = \"tls\", " +
 				"warn_days = 14 })` or `jsonencode({ kind = \"dns\", record_type = \"A\", expected = [\"203.0.113.7\"] })`. " +
-				"Settings left out take Temps' defaults and are not compared."},
+				"Settings left out take Temps' defaults and are not compared; importing a monitor whose configuration leaves out " +
+				"`method`, `expected_status` or `expected` at their defaults plans no change.",
+			SubsetDefaults: map[string]any{"method": "GET", "expected_status": []any{}, "expected": []any{}}},
 		{Name: "request", Kind: kJSON, Clearable: true, Sensitive: true, Read: "-", ClearWith: map[string]any{"headers": []any{}},
 			Desc: "Headers and body of an `http` check, stored encrypted and never returned: " +
 				"`jsonencode({ headers = [{ name = \"Authorization\", value = \"Bearer ${var.token}\" }], body = \"{}\" })`. " +
@@ -275,6 +277,8 @@ var targetMonitorSpec = &gspec{
 			Desc: "Seconds between checks, at least 30."},
 		{Name: "probe_from_nodes", Kind: kBool, Optional: true, Default: false,
 			Desc: "Also check from up to four online worker nodes, and count the monitor down only when most locations agree."},
+		{Name: "is_active", Kind: kBool, Optional: true, Default: true,
+			Desc: "Whether the monitor runs. `false` pauses it, keeping its settings and uptime history."},
 		{Name: "monitor_id", Kind: kInt, Computed: true, Read: "id",
 			Desc: "Numeric ID of the monitor, for `monitors` of a `temps_status_page`."},
 		{Name: "header_names", Kind: kStringList, Computed: true, Volatile: true, Read: "check.header_names",
@@ -306,6 +310,21 @@ var targetMonitorSpec = &gspec{
 	},
 	// A monitor of a Temps environment has no target: it is a temps_monitor.
 	Gone: func(obj map[string]any) bool { return obj["check"] == nil },
+	// Temps creates monitors running: a paused one is paused right after.
+	BodyHook: func(body map[string]any, _ gvals, create bool) {
+		if create {
+			delete(body, "is_active")
+		}
+	},
+	AfterWrite: func(ctx context.Context, c *client.Client, plan, prior gvals, id string) error {
+		active, _ := plan["is_active"].(types.Bool)
+		if prior != nil || !known(active) || active.ValueBool() {
+			return nil
+		}
+		_, err := c.Raw(ctx, http.MethodPatch, "/projects/"+scalarString(plan["project_id"])+"/monitors/"+url.PathEscape(id)+"/target",
+			nil, map[string]any{"is_active": false})
+		return err
+	},
 }
 
 // logSavedSearchSpec is a saved search over a project's logs, which log

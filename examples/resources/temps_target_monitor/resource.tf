@@ -6,7 +6,7 @@ resource "temps_target_monitor" "api" {
   check = jsonencode({
     kind            = "http"
     expected_status = ["2xx"]
-    keyword         = { contains = "ok" }
+    keyword         = { text = "ok" }
   })
   request = jsonencode({
     headers = [{ name = "Authorization", value = "Bearer ${var.partner_token}" }]
