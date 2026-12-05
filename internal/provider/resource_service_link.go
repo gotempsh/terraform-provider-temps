@@ -48,7 +48,8 @@ func (r *serviceLinkResource) Schema(_ context.Context, _ resource.SchemaRequest
 	replaceInt := []planmodifier.Int64{int64planmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Links a managed service to a project so its deployments receive the service's connection " +
-			"variables (for PostgreSQL: `POSTGRES_URL`, `POSTGRES_HOST`, ...). Every change replaces the link.\n\n" +
+			"variables (for PostgreSQL: `POSTGRES_URL`, `POSTGRES_HOST`, ...). Every change replaces the link, except " +
+			"setting `env_aliases` after an import.\n\n" +
 			"Import with `<service_id>/<project_id>`.\n\nRequired API key permissions: " + permList(serviceLinkPermissions) + ".",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true, MarkdownDescription: "Numeric link ID.",
@@ -68,10 +69,14 @@ func (r *serviceLinkResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"env_aliases": schema.MapAttribute{
 				Optional: true, ElementType: types.StringType,
-				PlanModifiers: []planmodifier.Map{mapplanmodifier.RequiresReplace()},
+				PlanModifiers: []planmodifier.Map{mapplanmodifier.RequiresReplaceIf(
+					func(_ context.Context, req planmodifier.MapRequest, resp *mapplanmodifier.RequiresReplaceIfFuncResponse) {
+						resp.RequiresReplace = !req.StateValue.IsNull()
+					}, importTolerant, importTolerant)},
 				MarkdownDescription: "Extra names for injected variables, app name to injected name, for example " +
 					"`{ DATABASE_URL = \"POSTGRES_URL\" }`: deployments receive both. Temps does not return the aliases, " +
-					"so they are not checked for drift and are not imported. Needs a Temps server from 2026-11-27 on; " +
+					"so they are not checked for drift and are not imported: after an import the configured aliases are " +
+					"taken as they are, without relinking. " + importTolerant + " Needs a Temps server from 2026-11-27 on; " +
 					"older servers ignore it.",
 			},
 		},
@@ -137,9 +142,18 @@ func (r *serviceLinkResource) Read(ctx context.Context, req resource.ReadRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update is never called: every attribute forces replacement.
+// Update only runs when env_aliases is set on a link whose state has none
+// (after an import): Temps never returns the aliases, so the configured ones
+// are recorded as they are. Every other change replaces the link.
 func (r *serviceLinkResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	resp.Diagnostics.AddError("temps_service_link cannot be updated in place", "Every attribute change replaces the link; this is a provider bug.")
+	var plan, state serviceLinkModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	state.EnvAliases = plan.EnvAliases
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 func (r *serviceLinkResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

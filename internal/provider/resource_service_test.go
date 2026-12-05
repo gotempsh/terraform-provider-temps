@@ -410,6 +410,16 @@ resource "temps_service" "db" {
 }
 
 func serviceLinkAliasConfig(h *harness, aliases string) string {
+	return serviceLinkAliasBase(h, fmt.Sprintf(`
+resource "temps_service_link" "web_db" {
+  service_id  = temps_service.db.id
+  project_id  = temps_project.parent.id
+  %s
+}`, aliases))
+}
+
+// serviceLinkAliasBase is a project and a PostgreSQL service, then extra.
+func serviceLinkAliasBase(h *harness, extra string) string {
 	return h.config(h.projectConfig("alias")+`
 resource "temps_service" "db" {
   name                = %q
@@ -417,12 +427,7 @@ resource "temps_service" "db" {
   parameters          = { database = "app", username = "app" }
   deletion_protection = false
 }
-
-resource "temps_service_link" "web_db" {
-  service_id  = temps_service.db.id
-  project_id  = temps_project.parent.id
-  %s
-}`, h.name("aliasdb"), aliases)
+%s`, h.name("aliasdb"), extra)
 }
 
 // env_aliases are sent when the link is created; Temps does not return
@@ -462,6 +467,68 @@ func TestUnitServiceLinkEnvAliases(t *testing.T) {
 			Config:           serviceLinkAliasConfig(h, ""),
 			ConfigPlanChecks: expectAction(linkAddr, plancheck.ResourceActionReplace),
 			Check:            aliases(nil),
+		},
+	}, h.serviceLinkDestroyed())
+}
+
+// Importing a link whose configuration has env_aliases takes the configured
+// aliases as they are instead of unlinking and relinking (Temps never
+// returns them, so the imported state has none).
+func TestUnitServiceLinkEnvAliasesImport(t *testing.T) {
+	h := unitHarness(t)
+	const cfg = `env_aliases = { DATABASE_URL = "POSTGRES_URL" }`
+	var id string
+	created := map[string]string{"DATABASE_URL": "POSTGRES_URL"}
+	unchanged := func(*terraform.State) error {
+		lid := mustID(id)
+		var got map[string]string
+		var n int
+		h.fake.with(func() { got, n = h.fake.linkAliases[lid], len(h.fake.links) })
+		if fmt.Sprint(got) != fmt.Sprint(created) || n != 1 {
+			return fmt.Errorf("link %d has aliases %v (%d links), want the original link with %v", lid, got, n, created)
+		}
+		return nil
+	}
+	forget := serviceLinkAliasBase(h, `
+removed {
+  from = temps_service_link.web_db
+  lifecycle {
+    destroy = false
+  }
+}`)
+	imported := serviceLinkAliasBase(h, `
+import {
+  to = temps_service_link.web_db
+  id = "${temps_service.db.id}/${temps_project.parent.id}"
+}
+
+resource "temps_service_link" "web_db" {
+  service_id  = temps_service.db.id
+  project_id  = temps_project.parent.id
+  `+cfg+`
+}`)
+	h.run([]resource.TestStep{
+		{Config: serviceLinkAliasConfig(h, cfg), Check: sameID(linkAddr, &id)},
+		{Config: forget, Check: func(s *terraform.State) error {
+			if _, ok := s.RootModule().Resources[linkAddr]; ok {
+				return fmt.Errorf("%s is still in state", linkAddr)
+			}
+			return unchanged(s)
+		}},
+		{
+			Config:           imported,
+			ConfigPlanChecks: expectAction(linkAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(linkAddr, &id),
+				resource.TestCheckResourceAttr(linkAddr, "env_aliases.DATABASE_URL", "POSTGRES_URL"),
+				unchanged,
+			),
+		},
+		{Config: imported, PlanOnly: true},
+		{
+			// Once state holds aliases, changing them relinks.
+			Config:           serviceLinkAliasConfig(h, `env_aliases = { DB_URL = "POSTGRES_URL" }`),
+			ConfigPlanChecks: expectAction(linkAddr, plancheck.ResourceActionReplace),
 		},
 	}, h.serviceLinkDestroyed())
 }

@@ -3,14 +3,14 @@
 page_title: "temps_service_link Resource - temps"
 subcategory: ""
 description: |-
-  Links a managed service to a project so its deployments receive the service's connection variables (for PostgreSQL: POSTGRES_URL, POSTGRES_HOST, ...). Every change replaces the link.
+  Links a managed service to a project so its deployments receive the service's connection variables (for PostgreSQL: POSTGRES_URL, POSTGRES_HOST, ...). Every change replaces the link, except setting env_aliases after an import.
   Import with <service_id>/<project_id>.
   Required API key permissions: external_services:read, external_services:write, projects:read.
 ---
 
 # temps_service_link (Resource)
 
-Links a managed service to a project so its deployments receive the service's connection variables (for PostgreSQL: `POSTGRES_URL`, `POSTGRES_HOST`, ...). Every change replaces the link.
+Links a managed service to a project so its deployments receive the service's connection variables (for PostgreSQL: `POSTGRES_URL`, `POSTGRES_HOST`, ...). Every change replaces the link, except setting `env_aliases` after an import.
 
 Import with `<service_id>/<project_id>`.
 
@@ -41,7 +41,7 @@ resource "temps_service_link" "web_db" {
 
 - `custom_database_name` (String) Database name when `database_provisioning_mode` is `custom`.
 - `database_provisioning_mode` (String) Which logical database deployments receive: `project` (one per project, the default), `project_environment` (one per environment) or `custom` (`custom_database_name`).
-- `env_aliases` (Map of String) Extra names for injected variables, app name to injected name, for example `{ DATABASE_URL = "POSTGRES_URL" }`: deployments receive both. Temps does not return the aliases, so they are not checked for drift and are not imported. Needs a Temps server from 2026-11-27 on; older servers ignore it.
+- `env_aliases` (Map of String) Extra names for injected variables, app name to injected name, for example `{ DATABASE_URL = "POSTGRES_URL" }`: deployments receive both. Temps does not return the aliases, so they are not checked for drift and are not imported: after an import the configured aliases are taken as they are, without relinking. Changing it replaces the resource, except when state has no value for it (after an import). Needs a Temps server from 2026-11-27 on; older servers ignore it.
 
 ### Read-Only
 
