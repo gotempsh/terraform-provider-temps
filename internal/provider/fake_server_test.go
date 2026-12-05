@@ -54,6 +54,8 @@ type fakeTemps struct {
 	// reschedule, no accepted statuses) or "beta.62" (PATCH changes only
 	// check_path, which it requires).
 	monitorRelease string
+	// monitorPathWrites counts monitor PATCHes that carried check_path.
+	monitorPathWrites int
 	// noEnvOverrides drops a service's env parameter like Temps before
 	// 2026-11-30, which has no container environment overrides.
 	noEnvOverrides bool
@@ -1032,9 +1034,13 @@ func (f *fakeTemps) routes() http.Handler {
 		}
 		var req client.UpdateMonitorRequest
 		_ = decode(r, &req)
+		if req.CheckPath != nil {
+			f.monitorPathWrites++
+		}
 		if f.monitorRelease == "beta.62" {
 			if req.CheckPath == nil {
-				problem(w, 422, "Unprocessable Entity", "missing field `check_path`")
+				// axum's plain-text Json rejection, as beta.62 sends it.
+				http.Error(w, "Failed to deserialize the JSON body into the target type: missing field `check_path` at line 1 column 22", http.StatusUnprocessableEntity)
 				return
 			}
 			m.CheckPath = req.CheckPath

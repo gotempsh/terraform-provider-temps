@@ -247,8 +247,8 @@ func (r *monitorResource) Update(ctx context.Context, req resource.UpdateRequest
 		resp.Diagnostics.AddError("Invalid temps_monitor ID", err.Error())
 		return
 	}
-	// Send only what changed: v0.1.0-beta.62 accepts check_path alone, and
-	// a check_path sent unchanged would discard probes in flight.
+	// Send only what changed: a check_path sent unchanged would discard
+	// probes in flight.
 	var upd client.UpdateMonitorRequest
 	if !plan.Name.Equal(state.Name) {
 		upd.Name = strPtr(plan.Name)
@@ -277,15 +277,35 @@ func (r *monitorResource) Update(ctx context.Context, req resource.UpdateRequest
 	if first.CheckIntervalSeconds != nil && first.AcceptedStatuses != nil {
 		first.AcceptedStatuses, second.AcceptedStatuses = nil, upd.AcceptedStatuses
 	}
+	// v0.1.0-beta.62 requires check_path in every PATCH (and changes nothing
+	// else): resend with the current path, so a rename or a new interval
+	// reaches the "kept its name" error below instead of failing with a 422.
+	patch := func(body client.UpdateMonitorRequest) (*client.Monitor, error) {
+		m, err := r.client.UpdateMonitor(ctx, id, body)
+		if client.NeedsCheckPath(err) && body.CheckPath == nil && known(state.CheckPath) {
+			body.CheckPath = strPtr(state.CheckPath)
+			m, err = r.client.UpdateMonitor(ctx, id, body)
+		}
+		return m, err
+	}
 	var m *client.Monitor
 	if first == (client.UpdateMonitorRequest{}) {
 		m, err = r.client.GetMonitor(ctx, id)
 	} else {
-		m, err = r.client.UpdateMonitor(ctx, id, first)
+		m, err = patch(first)
+	}
+	if client.NeedsCheckPath(err) {
+		// A monitor without a path on v0.1.0-beta.62: nothing but a path
+		// can change, and sending one would change what it probes.
+		resp.Diagnostics.AddError("Temps did not apply the monitor change",
+			fmt.Sprintf("Monitor %d has no check_path and this Temps server only changes a monitor's check_path in place. "+
+				"Renaming and rescheduling need v0.1.0-beta.63 or newer and accepted_statuses a server from 2026-12-03 on. "+
+				"Upgrade Temps, or replace the monitor with terraform apply -replace.", id))
+		return
 	}
 	if err == nil && second != (client.UpdateMonitorRequest{}) {
 		var after *client.Monitor
-		if after, err = r.client.UpdateMonitor(ctx, id, second); err != nil {
+		if after, err = patch(second); err != nil {
 			// Keep what the first request changed.
 			state.fromAPI(m)
 			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
