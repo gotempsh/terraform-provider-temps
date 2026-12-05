@@ -91,6 +91,12 @@ func TestUnitTargetMonitor(t *testing.T) {
 				},
 			),
 		},
+		// Temps answers the settings left out as null; an imported
+		// monitor reads the same as the configured one.
+		{
+			ResourceName: targetAddr, ImportState: true, ImportStateVerify: true,
+			ImportStateVerifyIgnore: []string{"request"},
+		},
 		{
 			Config:      targetConfig(f, "API TLS", "api.example.com:443", `{ kind = "tls" }`, "check_interval_seconds = 10"),
 			PlanOnly:    true,

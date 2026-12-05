@@ -59,17 +59,14 @@ func checkWithDefaults(c map[string]any) (map[string]any, error) {
 		if _, ok := out["expected_status"]; !ok {
 			out["expected_status"] = []any{}
 		}
-		if _, ok := out["timeout_ms"]; !ok {
-			out["timeout_ms"] = float64(10000)
-		}
-		for _, k := range []string{"degraded_after_ms", "keyword"} {
+		for _, k := range []string{"degraded_after_ms", "keyword", "timeout_ms"} {
 			if _, ok := out[k]; !ok {
 				out[k] = nil // unset settings come back as null
 			}
 		}
 	case "tcp", "tls":
 		if _, ok := out["timeout_ms"]; !ok {
-			out["timeout_ms"] = float64(10000)
+			out["timeout_ms"] = nil
 		}
 		if out["kind"] == "tls" {
 			if _, ok := out["warn_days"]; !ok {

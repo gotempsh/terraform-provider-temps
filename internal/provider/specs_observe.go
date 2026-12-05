@@ -292,6 +292,18 @@ var targetMonitorSpec = &gspec{
 	Read:   gop{Path: "/monitors/{id}"},
 	Update: gop{Method: http.MethodPatch, Path: "/projects/{project_id}/monitors/{id}/target"},
 	Delete: gop{Method: http.MethodDelete, Path: "/monitors/{id}"},
+	// Settings left out come back as null; drop them so an imported
+	// monitor matches a configuration that leaves them out too.
+	Normalize: func(obj map[string]any) {
+		outer, _ := obj["check"].(map[string]any)
+		if check, ok := outer["check"].(map[string]any); ok {
+			for k, v := range check {
+				if v == nil {
+					delete(check, k)
+				}
+			}
+		}
+	},
 	// A monitor of a Temps environment has no target: it is a temps_monitor.
 	Gone: func(obj map[string]any) bool { return obj["check"] == nil },
 }
