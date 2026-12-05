@@ -109,3 +109,35 @@ func TestUnitFunnelRejectsAnotherListShape(t *testing.T) {
 		},
 	}, funnelsGone(f))
 }
+
+// A newer funnel deleted while the list is read moves the managed one onto
+// a page already read; the list is read again instead of the funnel being
+// taken for deleted.
+func TestUnitFunnelListShrinksDuringRead(t *testing.T) {
+	f := newMoreFake(t)
+	cfg := funnelConfig(f)
+	runEngine(t, []resource.TestStep{
+		{Config: cfg, ConfigPlanChecks: emptyPlanAfterApply()},
+		{
+			PreConfig: func() {
+				f.with(func() {
+					var newest int64
+					for range 100 {
+						newest = f.next()
+						f.funnels[newest] = map[string]any{"id": newest, "project_id": int64(8), "name": fmt.Sprintf("other-%d", newest),
+							"steps": []any{}, "is_active": true}
+					}
+					deleted := false
+					f.funnelPageHook = func(page int) {
+						if page == 2 && !deleted {
+							delete(f.funnels, newest)
+							deleted = true
+						}
+					}
+				})
+			},
+			Config:   cfg,
+			PlanOnly: true,
+		},
+	}, nil)
+}

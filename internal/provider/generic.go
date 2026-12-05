@@ -1106,7 +1106,28 @@ func (r *genericResource) readObject(ctx context.Context, v gvals, id string) (m
 		}
 		return obj, nil
 	}
+	// Temps lists newest first, so an object deleted while the list is read
+	// moves every older one a place forward, possibly onto a page already
+	// read: when the list's total changes during a read that found nothing,
+	// the list is read again.
+	const walks = 3
+	for range walks {
+		obj, stable, err := r.walkList(ctx, p, v, id)
+		if err != nil || obj != nil || stable {
+			return obj, err
+		}
+	}
+	return nil, fmt.Errorf("GET %s: the list changed each of the %d times it was read; try again", p, walks)
+}
+
+// walkList is one read of the list at Read for readObject, page by page.
+// It returns the object with the ID, or nil when no page has it; stable
+// reports whether the list's total stayed the same across the pages read.
+func (r *genericResource) walkList(ctx context.Context, p string, v gvals, id string) (obj map[string]any, stable bool, err error) {
+	s := r.s
 	const pageSize = 100
+	total := int64(-1)
+	stable = true
 	for page := 1; page <= 1000; page++ {
 		q := s.Read.query(v)
 		if s.Paged {
@@ -1118,29 +1139,62 @@ func (r *genericResource) readObject(ctx context.Context, v gvals, id string) (m
 		}
 		raw, err := r.client.Raw(ctx, "GET", p, q, nil)
 		if client.IsNotFound(err) {
-			return nil, nil
+			return nil, true, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		items, whole, err := s.listItems(raw)
 		if err != nil {
-			return nil, fmt.Errorf("GET %s: %w", p, err)
+			return nil, false, fmt.Errorf("GET %s: %w", p, err)
 		}
 		for _, it := range items {
 			obj := asObject(it)
 			if k, ok := getPath(obj, s.idKey()); ok && rawString(k) == id {
 				if s.Gone != nil && s.Gone(obj) {
-					return nil, nil
+					return nil, true, nil
 				}
-				return obj, nil
+				return obj, true, nil
 			}
 		}
-		if whole || !s.Paged || len(items) < pageSize {
-			return nil, nil
+		if whole || !s.Paged {
+			return nil, true, nil
+		}
+		if n, ok := s.listTotal(raw); ok {
+			if total >= 0 && n != total {
+				stable = false
+			}
+			total = n
+		}
+		if len(items) < pageSize {
+			return nil, stable, nil
 		}
 	}
-	return nil, nil
+	return nil, stable, nil
+}
+
+// listTotal is the number of items a page envelope says the whole list has,
+// read next to its items.
+func (s *gspec) listTotal(raw any) (int64, bool) {
+	if s.ListKey == "" {
+		return 0, false
+	}
+	key := "total"
+	if i := strings.LastIndex(s.ListKey, "."); i >= 0 {
+		key = s.ListKey[:i+1] + key
+	}
+	got, ok := getPath(unwrap(raw, s.Read.Envelope), key)
+	if !ok {
+		return 0, false
+	}
+	switch n := got.(type) {
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	case float64:
+		return int64(n), true
+	}
+	return 0, false
 }
 
 // listItems is the items of one answer from the list at Read. whole reports
