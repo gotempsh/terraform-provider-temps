@@ -192,16 +192,21 @@ var httpCheckSpec = &gspec{
 		{Name: "secret_id", Kind: kInt, Clearable: true, Desc: "ID of the project secret holding the credential or item."},
 		{Name: "env_var_id", Kind: kInt, Clearable: true, Desc: "ID of the environment variable holding it."},
 		{Name: "credential", Kind: kString, Clearable: true, Sensitive: true, Read: "-", Desc: "Credential sent to the issuer."},
-		{Name: "spec", Kind: kJSON, Clearable: true, Read: "-",
-			Desc: "HTTP recipe of an `http` check: method, URL, headers and how to read the expiry."},
-		{Name: "local", Kind: kJSON, Clearable: true, Read: "-",
-			Desc: "Settings of a `local` check, for example `jsonencode({ warning_days = [30, 7] })`."},
+		{Name: "spec", Kind: kJSON, Clearable: true, Subset: true, SubsetCanon: canonHTTPCheckSpec,
+			Desc: "HTTP recipe of an `http` check: method, URL, headers and how to read the expiry. From Temps 2026-11-28 on, " +
+				"changes made outside Terraform show in the plan, except to header values and to query parameters whose name " +
+				"suggests a credential (`api_key`, `token`, `sig`, ...): Temps never returns those. After an import the next " +
+				"apply sends the recipe once, since Temps cannot return those values."},
+		{Name: "local", Kind: kJSON, Clearable: true, Subset: true, SubsetCanon: canonLocalCheck,
+			Desc: "Settings of a `local` check, for example `jsonencode({ warning_days = [30, 7] })`. Temps uses `[30, 7, 1]` " +
+				"when left out. From Temps 2026-11-28 on, changes made outside Terraform show in the plan."},
 		{Name: "automatic_provider", Kind: kString, Computed: true, Desc: "Issuer Temps recognised automatically."},
 		{Name: "last_checked_at", Kind: kString, Computed: true, Volatile: true, Desc: "When the check last ran."},
 	},
 	Create: gop{Method: http.MethodPost, Path: "/projects/{project_id}/http-checks"},
 	Read:   gop{Path: "/projects/{project_id}/http-checks"},
 	List:   true, ListKey: "items", Paged: true,
-	Update: gop{Method: http.MethodPut, Path: "/projects/{project_id}/http-checks/{id}"},
-	Delete: gop{Method: http.MethodDelete, Path: "/projects/{project_id}/http-checks/{id}"},
+	Update:    gop{Method: http.MethodPut, Path: "/projects/{project_id}/http-checks/{id}"},
+	Delete:    gop{Method: http.MethodDelete, Path: "/projects/{project_id}/http-checks/{id}"},
+	Normalize: normalizeHTTPCheck,
 }

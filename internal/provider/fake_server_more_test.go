@@ -55,6 +55,12 @@ type moreFake struct {
 	emailGrants      func(id int64) []int64
 	emailDomainCount func() int
 
+	// httpChecks holds the stored checks (recipes with their secrets),
+	// set by httpCheckRoutes. legacyHTTPCheckView answers without the
+	// recipe, like Temps before 2026-11-28.
+	httpChecks          map[int64]map[string]any
+	legacyHTTPCheckView bool
+
 	requests []string // "METHOD path[?query]"
 	bodies   map[string]map[string]any
 }
