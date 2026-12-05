@@ -50,6 +50,11 @@ type moreFake struct {
 
 	sync *syncState // endpoints added from 2026-11-27 on
 
+	// emailGrants lists the projects granted an email domain; with
+	// emailDomainCount, set by emailDomainRoutes. Call them under f.with.
+	emailGrants      func(id int64) []int64
+	emailDomainCount func() int
+
 	requests []string // "METHOD path[?query]"
 	bodies   map[string]map[string]any
 }
