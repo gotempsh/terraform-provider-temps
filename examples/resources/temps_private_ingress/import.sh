@@ -1,0 +1,1 @@
+terraform import temps_private_ingress.this private_ingress

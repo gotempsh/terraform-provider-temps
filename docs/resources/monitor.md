@@ -4,7 +4,7 @@ page_title: "temps_monitor Resource - temps"
 subcategory: ""
 description: |-
   An uptime monitor that probes a project environment's URL. Show it on a temps_status_page.
-  Only check_path can change in place; the API cannot update the other attributes, so changing them replaces the monitor.
+  name, check_path, check_interval_seconds and accepted_statuses change in place, keeping the monitor's ID and uptime history (renaming and rescheduling in place need Temps v0.1.0-beta.63 or newer, accepted_statuses a Temps server from 2026-12-03 on). Changing environment_id or monitor_type replaces the monitor.
   Required API key permissions: status_page:create, status_page:read, status_page:write, status_page:delete, projects:write.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 An uptime monitor that probes a project environment's URL. Show it on a `temps_status_page`.
 
-Only `check_path` can change in place; the API cannot update the other attributes, so changing them replaces the monitor.
+`name`, `check_path`, `check_interval_seconds` and `accepted_statuses` change in place, keeping the monitor's ID and uptime history (renaming and rescheduling in place need Temps v0.1.0-beta.63 or newer, `accepted_statuses` a Temps server from 2026-12-03 on). Changing `environment_id` or `monitor_type` replaces the monitor.
 
 Required API key permissions: `status_page:create`, `status_page:read`, `status_page:write`, `status_page:delete`, `projects:write`.
 
@@ -26,6 +26,8 @@ resource "temps_monitor" "web" {
   monitor_type           = "health"
   check_path             = "/healthz"
   check_interval_seconds = 60
+  # Healthy answers; by default anything below 500.
+  accepted_statuses = ["2xx", "401"]
 }
 ```
 
@@ -35,12 +37,13 @@ resource "temps_monitor" "web" {
 ### Required
 
 - `environment_id` (Number) ID of the environment to probe; it must belong to `project_id`.
-- `name` (String) Monitor name.
+- `name` (String) Monitor name, 1 to 255 characters.
 - `project_id` (Number) ID of the project.
 
 ### Optional
 
-- `check_interval_seconds` (Number) Seconds between checks, at least 30 (the server raises lower values to 30, so they are rejected here to avoid a permanent diff). Changing it replaces the monitor.
+- `accepted_statuses` (List of String) Status codes that count as healthy: codes (`"401"`), classes (`"2xx"`) and inclusive ranges (`"200-299"`), at most 10. Empty (the default) means any answer below 500. Needs a Temps server from 2026-12-03 on; older servers fail the apply when it is set.
+- `check_interval_seconds` (Number) Seconds between checks, at least 30 (the server raises lower values to 30, so they are rejected here to avoid a permanent diff).
 - `check_path` (String) Path to probe, for example `/healthz`.
 - `monitor_type` (String) `web` probes the environment URL (plus `check_path`); `health` probes `/health` unless `check_path` is set.
 

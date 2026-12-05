@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"testing"
 
@@ -272,4 +273,195 @@ resource "temps_service" "db" {
 }`),
 		ExpectError: regexp.MustCompile(`(?s)timed out waiting for temps_service "db-stuck" \(id \d+\) to\s+become\s+running;\s+last\s+status\s+"pending"`),
 	}}, nil)
+}
+
+func serviceEnvConfig(h *harness, name, env string) string {
+	return h.config(`
+resource "temps_service" "db" {
+  name                = %q
+  service_type        = "postgres"
+  parameters          = { database = "app", username = "app" }
+  deletion_protection = false
+  %s
+}`, name, env)
+}
+
+// Container environment overrides are set, changed, read back and removed
+// in place; masked secret values do not drift.
+func serviceEnvSteps(h *harness) []resource.TestStep {
+	name := h.name("envdb")
+	var id string
+	return []resource.TestStep{
+		{
+			Config:           serviceEnvConfig(h, name, `env = { TZ = "Europe/Madrid", APP_TOKEN = "s-1" }`),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(serviceAddr, &id),
+				resource.TestCheckResourceAttr(serviceAddr, "env.%", "2"),
+				resource.TestCheckResourceAttr(serviceAddr, "env.TZ", "Europe/Madrid"),
+				resource.TestCheckResourceAttr(serviceAddr, "env.APP_TOKEN", "s-1"),
+			),
+		},
+		{
+			Config:           serviceEnvConfig(h, name, `env = { TZ = "UTC", EXTRA_FLAG = "on" }`),
+			ConfigPlanChecks: expectAction(serviceAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(serviceAddr, &id),
+				resource.TestCheckResourceAttr(serviceAddr, "env.%", "2"),
+				resource.TestCheckResourceAttr(serviceAddr, "env.TZ", "UTC"),
+				resource.TestCheckNoResourceAttr(serviceAddr, "env.APP_TOKEN"),
+			),
+		},
+		{
+			// Removing the argument removes every override.
+			Config:           serviceEnvConfig(h, name, ""),
+			ConfigPlanChecks: expectAction(serviceAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(serviceAddr, &id),
+				resource.TestCheckNoResourceAttr(serviceAddr, "env.%"),
+				func(s *terraform.State) error {
+					d, err := h.client.GetService(context.Background(), mustID(s.RootModule().Resources[serviceAddr].Primary.ID))
+					if err != nil {
+						return err
+					}
+					if env, ok := serverEnv(d); ok && len(env) > 0 {
+						return fmt.Errorf("the service still has overrides %v", env)
+					}
+					return nil
+				},
+			),
+		},
+		{
+			Config:      serviceEnvConfig(h, name, `env = { POSTGRES_USER = "root" }`),
+			ExpectError: regexp.MustCompile(`POSTGRES_USER`),
+		},
+		{Config: serviceEnvConfig(h, name, ""), PlanOnly: true},
+	}
+}
+
+func TestUnitServiceEnv(t *testing.T) {
+	h := unitHarness(t)
+	h.run(serviceEnvSteps(h), h.serviceDestroyed())
+}
+
+func TestAccServiceEnv(t *testing.T) {
+	h := accHarness(t)
+	h.run(serviceEnvSteps(h), h.serviceDestroyed())
+}
+
+// An override changed outside Terraform shows as drift and is set back; a
+// masked secret is taken as unchanged.
+func TestUnitServiceEnvDrift(t *testing.T) {
+	h := unitHarness(t)
+	cfg := serviceEnvConfig(h, "db", `env = { TZ = "UTC", APP_TOKEN = "s-1" }`)
+	h.run([]resource.TestStep{
+		{Config: cfg, ConfigPlanChecks: emptyPlanAfterApply()},
+		{
+			PreConfig: func() {
+				h.fake.with(func() {
+					for _, s := range h.fake.services {
+						s.params["env"] = map[string]string{"TZ": "Asia/Tokyo", "APP_TOKEN": "changed", "ADDED": "x"}
+					}
+				})
+			},
+			Config:           cfg,
+			ConfigPlanChecks: expectAction(serviceAddr, plancheck.ResourceActionUpdate),
+			Check: func(*terraform.State) error {
+				var env map[string]string
+				h.fake.with(func() {
+					for _, s := range h.fake.services {
+						env, _ = s.params["env"].(map[string]string)
+					}
+				})
+				// APP_TOKEN reads back masked: Terraform cannot see it changed.
+				if fmt.Sprint(env) != fmt.Sprint(map[string]string{"TZ": "UTC", "APP_TOKEN": "changed"}) {
+					return fmt.Errorf("overrides are %v after the apply", env)
+				}
+				return nil
+			},
+		},
+	}, h.serviceDestroyed())
+}
+
+// Temps before 2026-11-30 has no overrides: the apply fails instead of
+// leaving a diff that never converges.
+func TestUnitServiceEnvOldServer(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.noEnvOverrides = true
+	h.run([]resource.TestStep{
+		{Config: serviceEnvConfig(h, "db", ""), ConfigPlanChecks: emptyPlanAfterApply()},
+		{Config: serviceEnvConfig(h, "db", `env = { TZ = "UTC" }`), ExpectError: regexp.MustCompile(`Environment overrides not applied`)},
+		{Config: serviceEnvConfig(h, "db", ""), PlanOnly: true},
+	}, h.serviceDestroyed())
+}
+
+func TestUnitServiceEnvNotInParameters(t *testing.T) {
+	h := unitHarness(t)
+	h.run([]resource.TestStep{{
+		Config: h.config(`
+resource "temps_service" "db" {
+  name                = "db"
+  service_type        = "postgres"
+  parameters          = { database = "app", env = "{}" }
+  deletion_protection = false
+}`),
+		ExpectError: regexp.MustCompile(`env argument`),
+	}}, nil)
+}
+
+func serviceLinkAliasConfig(h *harness, aliases string) string {
+	return h.config(h.projectConfig("alias")+`
+resource "temps_service" "db" {
+  name                = %q
+  service_type        = "postgres"
+  parameters          = { database = "app", username = "app" }
+  deletion_protection = false
+}
+
+resource "temps_service_link" "web_db" {
+  service_id  = temps_service.db.id
+  project_id  = temps_project.parent.id
+  %s
+}`, h.name("aliasdb"), aliases)
+}
+
+// env_aliases are sent when the link is created; Temps does not return
+// them, so state keeps the configured ones and a change replaces the link.
+func TestUnitServiceLinkEnvAliases(t *testing.T) {
+	h := unitHarness(t)
+	aliases := func(want map[string]string) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			id := mustID(s.RootModule().Resources[linkAddr].Primary.ID)
+			var got map[string]string
+			h.fake.with(func() { got = h.fake.linkAliases[id] })
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				return fmt.Errorf("link %d was created with aliases %v, want %v", id, got, want)
+			}
+			return nil
+		}
+	}
+	h.run([]resource.TestStep{
+		{
+			Config:           serviceLinkAliasConfig(h, `env_aliases = { DATABASE_URL = "POSTGRES_URL" }`),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(linkAddr, "env_aliases.DATABASE_URL", "POSTGRES_URL"),
+				aliases(map[string]string{"DATABASE_URL": "POSTGRES_URL"}),
+			),
+		},
+		{
+			ResourceName: linkAddr, ImportState: true, ImportStateVerify: true,
+			ImportStateIdFunc: stateID(linkAddr, "service_id", "project_id"), ImportStateVerifyIgnore: []string{"env_aliases"},
+		},
+		{
+			Config:           serviceLinkAliasConfig(h, `env_aliases = { DB_URL = "POSTGRES_URL" }`),
+			ConfigPlanChecks: expectAction(linkAddr, plancheck.ResourceActionReplace),
+			Check:            aliases(map[string]string{"DB_URL": "POSTGRES_URL"}),
+		},
+		{
+			Config:           serviceLinkAliasConfig(h, ""),
+			ConfigPlanChecks: expectAction(linkAddr, plancheck.ResourceActionReplace),
+			Check:            aliases(nil),
+		},
+	}, h.serviceLinkDestroyed())
 }

@@ -241,3 +241,96 @@ var otelDashboardSpec = &gspec{
 	Update:   gop{Method: http.MethodPatch, Path: "/otel/dashboards/{id}", Query: projectQuery},
 	Delete:   gop{Method: http.MethodDelete, Path: "/otel/dashboards/{id}", Query: projectQuery},
 }
+
+// targetMonitorSpec is an uptime monitor of a target outside Temps.
+var targetMonitorSpec = &gspec{
+	Name: "target_monitor",
+	Desc: "An uptime monitor of a target outside Temps: an HTTP(S) URL, a TCP or TLS `host:port`, or a DNS name, " +
+		"checked from the control plane and, with `probe_from_nodes`, from up to four worker nodes too. Show it on a " +
+		"`temps_status_page` like a `temps_monitor`. Every argument changes in place, keeping the monitor's ID and uptime " +
+		"history. Needs Temps v0.1.0-beta.63 or newer.",
+	Perms:   monitorPermissions,
+	Parents: []string{"project_id"},
+	Fields: []gfield{
+		{Name: "project_id", Kind: kInt, Required: true, Path: true, Desc: "ID of the project the monitor belongs to."},
+		{Name: "name", Kind: kString, Required: true, Desc: "Name shown in the console and on status pages."},
+		{Name: "target", Kind: kString, Required: true, Read: "check.target",
+			Desc: "What to check: a URL for `http`, `host:port` for `tcp` and `tls` (`tls` defaults to port 443), a host " +
+				"name for `dns`. It must have a public address."},
+		{Name: "check", Kind: kJSON, Required: true, Subset: true, Read: "check.check",
+			Desc: "How to check it, one shape per `kind`: `jsonencode({ kind = \"http\", method = \"GET\", expected_status = " +
+				"[\"2xx\"], keyword = { contains = \"ok\" } })`, `jsonencode({ kind = \"tcp\" })`, `jsonencode({ kind = \"tls\", " +
+				"warn_days = 14 })` or `jsonencode({ kind = \"dns\", record_type = \"A\", expected = [\"203.0.113.7\"] })`. " +
+				"Settings left out take Temps' defaults and are not compared."},
+		{Name: "request", Kind: kJSON, Clearable: true, Sensitive: true, Read: "-", ClearWith: map[string]any{"headers": []any{}},
+			Desc: "Headers and body of an `http` check, stored encrypted and never returned: " +
+				"`jsonencode({ headers = [{ name = \"Authorization\", value = \"Bearer ${var.token}\" }], body = \"{}\" })`. " +
+				"Removing it removes them."},
+		{Name: "check_interval_seconds", Kind: kInt, Optional: true, Default: int64(60),
+			Desc: "Seconds between checks, at least 30."},
+		{Name: "probe_from_nodes", Kind: kBool, Optional: true, Default: false,
+			Desc: "Also check from up to four online worker nodes, and count the monitor down only when most locations agree."},
+		{Name: "monitor_id", Kind: kInt, Computed: true, Read: "id",
+			Desc: "Numeric ID of the monitor, for `monitors` of a `temps_status_page`."},
+		{Name: "header_names", Kind: kStringList, Computed: true, Volatile: true, Read: "check.header_names",
+			Desc: "Names of the request headers Temps holds."},
+		{Name: "check_kind", Kind: kString, Computed: true, Volatile: true, Desc: "`http`, `tcp`, `tls` or `dns`."},
+		{Name: "monitor_url", Kind: kString, Computed: true, Volatile: true, Desc: "What is checked, as Temps shows it."},
+	},
+	Validate: func(v gvals, diags *diag.Diagnostics) {
+		if iv, ok := v["check_interval_seconds"].(types.Int64); ok && known(iv) && iv.ValueInt64() < 30 {
+			diags.AddAttributeError(path.Root("check_interval_seconds"), "Interval too short",
+				"Temps checks a monitor at most every 30 seconds and stores a shorter interval as 30; set 30 or more.")
+		}
+	},
+	Create: gop{Method: http.MethodPost, Path: "/projects/{project_id}/monitors/targets"},
+	Read:   gop{Path: "/monitors/{id}"},
+	Update: gop{Method: http.MethodPatch, Path: "/projects/{project_id}/monitors/{id}/target"},
+	Delete: gop{Method: http.MethodDelete, Path: "/monitors/{id}"},
+	// A monitor of a Temps environment has no target: it is a temps_monitor.
+	Gone: func(obj map[string]any) bool { return obj["check"] == nil },
+}
+
+// logSavedSearchSpec is a saved search over a project's logs, which log
+// alerts count (a metric alert rule with a `logs` source).
+var logSavedSearchSpec = &gspec{
+	Name: "log_saved_search",
+	Desc: "A saved search over a project's logs. Pin it in the console, or alert on how many log lines it matches with " +
+		"a `temps_otel_alert_rule` whose `source` is `jsonencode({ kind = \"logs\", saved_search_id = <saved_search_id> })`. Temps " +
+		"refuses to delete a search that alert rules still count. Needs Temps v0.1.0-beta.63 or newer.",
+	Perms:   []string{"logs:read", "logs:write"},
+	Parents: []string{"project_id"},
+	Fields: []gfield{
+		{Name: "project_id", Kind: kInt, Required: true, Path: true, Desc: "ID of the project."},
+		{Name: "name", Kind: kString, Required: true, Desc: "Name of the search, unique within the project."},
+		{Name: "description", Kind: kString, Clearable: true, ClearWith: "", Desc: "What the search is for."},
+		{Name: "query", Kind: kJSON, Optional: true, Default: "{}", Subset: true,
+			Desc: "The filters: `jsonencode({ levels = [\"error\"], text = \"timeout\", envs = [\"production\"], attrs = " +
+				"[\"http.status_code>499\"] })`. Also `source` (`collected`, `application` or `service`), `services`, " +
+				"`external_service_ids`, `container_ids`, `node_ids` and `deploy_id`. Empty matches every log line of the " +
+				"project. Filters left out are cleared; ones added outside Terraform are not detected."},
+		{Name: "time_range", Kind: kString, Optional: true, Default: "1h", OneOf: []string{"15m", "1h", "6h", "24h", "7d", "30d"},
+			Desc: "Window the console opens the search with."},
+		{Name: "pinned", Kind: kBool, Optional: true, Default: false, Desc: "Sort the search first in the console."},
+		{Name: "saved_search_id", Kind: kInt, Computed: true, Read: "id",
+			Desc: "Numeric ID of the search, for the `source` of a `temps_otel_alert_rule`."},
+		{Name: "alert_count", Kind: kInt, Computed: true, Volatile: true, Desc: "Alert rules counting this search."},
+	},
+	// Unset filters come back as null or empty lists; drop them so an
+	// imported search matches the configured query.
+	Normalize: func(obj map[string]any) {
+		q, ok := obj["query"].(map[string]any)
+		if !ok {
+			return
+		}
+		for k, v := range q {
+			if l, isList := v.([]any); v == nil || (isList && len(l) == 0) || (k == "source" && v == "collected") {
+				delete(q, k)
+			}
+		}
+	},
+	Create: gop{Method: http.MethodPost, Path: "/projects/{project_id}/logs/saved-searches"},
+	Read:   gop{Path: "/projects/{project_id}/logs/saved-searches/{id}"},
+	Update: gop{Method: http.MethodPatch, Path: "/projects/{project_id}/logs/saved-searches/{id}"},
+	Delete: gop{Method: http.MethodDelete, Path: "/projects/{project_id}/logs/saved-searches/{id}"},
+}

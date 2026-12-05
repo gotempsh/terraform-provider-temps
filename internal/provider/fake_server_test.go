@@ -49,7 +49,17 @@ type fakeTemps struct {
 	// instead of RFC 3339 times. By default the fake answers like Temps
 	// from 2026-11-25 on.
 	legacyShapes bool
-	requests     []string
+	// monitorRelease is the release whose monitor endpoints the fake
+	// mimics: "" Temps from 2026-12-03 on, "beta.65" (in-place rename and
+	// reschedule, no accepted statuses) or "beta.62" (PATCH changes only
+	// check_path, which it requires).
+	monitorRelease string
+	// noEnvOverrides drops a service's env parameter like Temps before
+	// 2026-11-30, which has no container environment overrides.
+	noEnvOverrides bool
+	// linkAliases records the env_aliases each service link was created with.
+	linkAliases map[int64]map[string]string
+	requests    []string
 
 	x   *fakeExtra  // resources added after the first release
 	al  *fakeAlerts // secrets, notification routes, alert and edge rules
@@ -547,6 +557,17 @@ func (f *fakeTemps) routes() http.Handler {
 		for k, v := range req.Parameters {
 			params[k] = v
 		}
+		if env, ok := params["env"]; ok {
+			delete(params, "env")
+			if !f.noEnvOverrides {
+				merged, err := mergeEnv(nil, env)
+				if err != nil {
+					problem(w, 400, "Invalid environment overrides", err.Error())
+					return
+				}
+				params["env"] = merged
+			}
+		}
 		if _, ok := params["password"]; !ok {
 			params["password"] = "generated-secret"
 		}
@@ -560,6 +581,16 @@ func (f *fakeTemps) routes() http.Handler {
 			cur[k] = v
 		}
 		cur["password"] = client.MaskedValue
+		if env, ok := s.params["env"].(map[string]string); ok {
+			masked := map[string]any{}
+			for k, v := range env {
+				if secretEnvName(k) {
+					v = client.MaskedValue
+				}
+				masked[k] = v
+			}
+			cur["env"] = masked
+		}
 		return client.ServiceDetails{Service: s.s, CurrentParameters: cur, SensitiveParameters: []string{"password"}}
 	}
 	h("GET /api/external-services", func(w http.ResponseWriter, r *http.Request) {
@@ -595,6 +626,23 @@ func (f *fakeTemps) routes() http.Handler {
 			Parameters map[string]any `json:"parameters"`
 		}
 		_ = decode(r, &req)
+		if update, ok := req.Parameters["env"]; ok {
+			delete(req.Parameters, "env")
+			if !f.noEnvOverrides {
+				cur, _ := s.params["env"].(map[string]string)
+				merged, err := mergeEnv(cur, update)
+				if err != nil {
+					problem(w, 400, "Invalid environment overrides", err.Error())
+					return
+				}
+				if len(merged) == 0 {
+					delete(s.params, "env")
+				} else {
+					s.params["env"] = merged
+				}
+				s.s.Status, s.gets = "pending", 0 // the container is recreated
+			}
+		}
 		for k := range req.Parameters {
 			if k == "database" || k == "username" || k == "password" || k == "host" {
 				problem(w, 400, "Bad Request", fmt.Sprintf("Parameter validation failed for service %d: Cannot update parameter '%s' for PostgreSQL.", s.s.ID, k))
@@ -652,6 +700,12 @@ func (f *fakeTemps) routes() http.Handler {
 		l := &client.ServiceLink{ID: f.nextID(), DatabaseProvisioningMode: mode, CustomDatabaseName: req.CustomDatabaseName, Service: s.s}
 		l.Project.ID, l.Project.Slug = p.ID, p.Slug
 		f.links[l.ID] = l
+		if len(req.EnvAliases) > 0 {
+			if f.linkAliases == nil {
+				f.linkAliases = map[int64]map[string]string{}
+			}
+			f.linkAliases[l.ID] = req.EnvAliases
+		}
 		writeJSON(w, 201, l)
 	})
 	h("GET /api/external-services/{id}/projects", func(w http.ResponseWriter, r *http.Request) {
@@ -835,6 +889,10 @@ func (f *fakeTemps) routes() http.Handler {
 			problem(w, 400, "Validation Error", "Invalid backup schedule: "+req.ScheduleExpression)
 			return
 		}
+		if (req.TargetAllServices == nil || !*req.TargetAllServices) && (req.IncludeControlPlane == nil || !*req.IncludeControlPlane) && len(req.ServiceIDs) == 0 {
+			problem(w, 400, "Schedule Has No Targets", "Backup schedule '"+req.Name+"' would back up nothing")
+			return
+		}
 		var src int64
 		if req.S3SourceID != nil {
 			src = *req.S3SourceID
@@ -900,6 +958,10 @@ func (f *fakeTemps) routes() http.Handler {
 			s.s.IncludeControlPlane = *req.IncludeControlPlane
 		}
 		s.s.MaxRuntimeSecs = req.MaxRuntimeSecs
+		if !s.s.TargetAllServices && !s.s.IncludeControlPlane && len(s.serviceIDs) == 0 {
+			problem(w, 400, "Schedule Has No Targets", "Backup schedule id "+r.PathValue("id")+" would back up nothing")
+			return
+		}
 		writeJSON(w, 200, f.scheduleJSON(s.s))
 	})
 	h("GET /api/backups/schedules/{id}/services", func(w http.ResponseWriter, r *http.Request) {
@@ -941,6 +1003,14 @@ func (f *fakeTemps) routes() http.Handler {
 		}
 		m := &client.Monitor{ID: f.nextID(), ProjectID: e.ProjectID, EnvironmentID: &e.ID, Name: req.Name, MonitorType: req.MonitorType,
 			CheckPath: req.CheckPath, CheckIntervalSeconds: interval, MonitorURL: e.MainURL, IsActive: true}
+		if f.monitorRelease == "" {
+			accepted, err := canonicalStatuses(req.AcceptedStatuses)
+			if err != nil {
+				problem(w, 400, "Validation Error", err.Error())
+				return
+			}
+			m.AcceptedStatuses = &accepted
+		}
 		if m.CheckPath != nil {
 			m.MonitorURL += *m.CheckPath
 		}
@@ -960,10 +1030,38 @@ func (f *fakeTemps) routes() http.Handler {
 			notFound(w, "monitor", r.PathValue("id"))
 			return
 		}
-		var req map[string]string
+		var req client.UpdateMonitorRequest
 		_ = decode(r, &req)
-		p := req["check_path"]
-		m.CheckPath = &p
+		if f.monitorRelease == "beta.62" {
+			if req.CheckPath == nil {
+				problem(w, 422, "Unprocessable Entity", "missing field `check_path`")
+				return
+			}
+			m.CheckPath = req.CheckPath
+			writeJSON(w, 200, m)
+			return
+		}
+		if req == (client.UpdateMonitorRequest{}) {
+			problem(w, 400, "Validation Error", "at least one field is required")
+			return
+		}
+		if req.Name != nil {
+			m.Name = strings.TrimSpace(*req.Name)
+		}
+		if req.CheckIntervalSeconds != nil {
+			m.CheckIntervalSeconds = max(*req.CheckIntervalSeconds, 30)
+		}
+		if req.CheckPath != nil {
+			m.CheckPath = req.CheckPath
+		}
+		if req.AcceptedStatuses != nil && f.monitorRelease == "" {
+			accepted, err := canonicalStatuses(*req.AcceptedStatuses)
+			if err != nil {
+				problem(w, 400, "Validation Error", err.Error())
+				return
+			}
+			m.AcceptedStatuses = &accepted
+		}
 		writeJSON(w, 200, m)
 	})
 	h("DELETE /api/monitors/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -1157,4 +1255,83 @@ func (f *fakeTemps) routes() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// canonicalStatuses stores accepted statuses like Temps: lower-case, trimmed,
+// repeats dropped, at most 10.
+func canonicalStatuses(in []string) ([]string, error) {
+	if len(in) > 10 {
+		return nil, fmt.Errorf("at most 10 status codes, classes or ranges")
+	}
+	out := []string{}
+	for _, p := range in {
+		c := strings.ToLower(strings.TrimSpace(p))
+		if !statusPattern.MatchString(c) {
+			return nil, fmt.Errorf("'%s' is not a status code (100-599), a class (2xx) or a range (200-299)", p)
+		}
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// secretEnvName is a simplified form of Temps' rule for which overrides are
+// masked in responses.
+func secretEnvName(name string) bool {
+	for _, seg := range strings.Split(strings.ToUpper(name), "_") {
+		for _, suffix := range []string{"TOKEN", "SECRET", "PASSWORD", "KEY"} {
+			if strings.HasSuffix(seg, suffix) {
+				return true
+			}
+		}
+		if seg == "URL" || seg == "DSN" {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeEnv applies an env update like Temps: null clears every override, a
+// NAME: null entry removes one, "***" on a secret-like name keeps it, and
+// names Temps manages are refused.
+func mergeEnv(cur map[string]string, update any) (map[string]string, error) {
+	out := map[string]string{}
+	if update == nil {
+		return out, nil
+	}
+	for k, v := range cur {
+		out[k] = v
+	}
+	obj, ok := update.(map[string]any)
+	if !ok {
+		if typed, isTyped := update.(map[string]string); isTyped {
+			obj = map[string]any{}
+			for k, v := range typed {
+				obj[k] = v
+			}
+		} else {
+			return nil, fmt.Errorf("'env' must be an object of NAME: \"value\" pairs")
+		}
+	}
+	for k, v := range obj {
+		if strings.HasPrefix(strings.ToUpper(k), "POSTGRES_") || strings.HasPrefix(strings.ToUpper(k), "TEMPS_") {
+			return nil, fmt.Errorf("%s is managed by Temps", k)
+		}
+		switch val := v.(type) {
+		case nil:
+			delete(out, k)
+		case string:
+			if val == client.MaskedValue && secretEnvName(k) {
+				if _, ok := out[k]; !ok {
+					return nil, fmt.Errorf("%s has no stored value to keep", k)
+				}
+				continue
+			}
+			out[k] = val
+		default:
+			return nil, fmt.Errorf("%s must be a string", k)
+		}
+	}
+	return out, nil
 }

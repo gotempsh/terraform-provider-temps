@@ -417,3 +417,68 @@ func scalarJSON(v attr.Value) any {
 	}
 	return nil
 }
+
+// environmentEgressRecordingSpec turns recording of an environment's
+// outbound connections on.
+var environmentEgressRecordingSpec = &gspec{
+	Name: "environment_egress_recording",
+	Desc: "Records the outbound connections of an environment's containers as OpenTelemetry log records of its " +
+		"project: destination, outcome, bytes each way and duration, never headers, bodies or query strings. Containers " +
+		"use the node's egress proxy as their HTTPS proxy, so only HTTPS to public destinations from clients that honour " +
+		"the proxy variables is recorded; it applies to containers started after it is turned on, so redeploy the " +
+		"environment. Temps refuses it (422) when no node the environment runs on can record, and for Docker Compose " +
+		"environments. Destroying the resource turns recording off. Needs Temps v0.1.0-beta.65 or newer.",
+	Perms:     []string{"environments:read", "environments:write"},
+	Parents:   []string{"project_id", "environment_id"},
+	Singleton: true,
+	Fields: []gfield{
+		{Name: "project_id", Kind: kInt, Required: true, Path: true, Desc: "ID of the project."},
+		{Name: "environment_id", Kind: kInt, Required: true, Path: true, Desc: "ID of the environment."},
+		{Name: "enabled", Kind: kBool, Optional: true, Default: true, Desc: "Record outbound connections."},
+		{Name: "configured", Kind: kBool, Computed: true, Volatile: true,
+			Desc: "Whether recording can work for the environment now; `reason` says why not."},
+		{Name: "reason", Kind: kString, Computed: true, Volatile: true, Desc: "Why recording cannot work, when it cannot."},
+	},
+	Create: gop{Method: http.MethodPut, Path: "/projects/{project_id}/environments/{environment_id}/egress-recording"},
+	Read:   gop{Path: "/projects/{project_id}/environments/{environment_id}/egress-recording"},
+	Update: gop{Method: http.MethodPut, Path: "/projects/{project_id}/environments/{environment_id}/egress-recording"},
+	Delete: gop{Method: http.MethodPut, Path: "/projects/{project_id}/environments/{environment_id}/egress-recording",
+		Body: map[string]any{"enabled": false}},
+}
+
+// privateIngressSpec is the operator's consent to serve private addresses
+// from the control plane's machine.
+var privateIngressSpec = &gspec{
+	Name: "private_ingress",
+	Desc: "Lets the control plane's machine serve addresses made private (reachable only from a private network, such " +
+		"as a tailnet or a VPN range): the proxy answers them only on `listen`, and only to clients inside `admit`. " +
+		"Creating it refuses to replace a consent given elsewhere; import that one instead. Temps refuses it (409) where " +
+		"the console and the proxy run as separate processes. Destroying the resource withdraws the consent, and private " +
+		"addresses stop answering. Needs Temps v0.1.0-beta.65 or newer.",
+	Perms:     []string{"settings:read", "settings:write"},
+	Singleton: true,
+	Fields: []gfield{
+		{Name: "listen", Kind: kString, Required: true, Read: "consent.listen",
+			Desc: "`tailscale` (the machine's Tailscale address), or one of its private addresses: in `100.64.0.0/10`, " +
+				"RFC 1918 or `fd00::/8`."},
+		{Name: "admit", Kind: kStringList, Optional: true, Read: "consent.admit",
+			Desc: "Private ranges whose clients count as inside, for example `[\"10.8.0.0/24\"]`; the listen address's own " +
+				"network when left out."},
+		{Name: "serving", Kind: kString, Computed: true, Volatile: true, Desc: "Address private addresses are served on now."},
+		{Name: "error", Kind: kString, Computed: true, Volatile: true, Desc: "Why they are not served, when they are not."},
+	},
+	BodyHook: func(body map[string]any, _ gvals, create bool) {
+		// tailscale_serve must be false on the control plane: a worker's
+		// agent writes Tailscale Serve entries, not Temps.
+		body["tailscale_serve"] = false
+		if create {
+			body["create_only"] = true
+		}
+	},
+	Create: gop{Method: http.MethodPut, Path: "/settings/private-ingress"},
+	Read:   gop{Path: "/settings/private-ingress"},
+	Update: gop{Method: http.MethodPut, Path: "/settings/private-ingress"},
+	Delete: gop{Method: http.MethodDelete, Path: "/settings/private-ingress"},
+	// Without a consent nothing is served privately.
+	Gone: func(obj map[string]any) bool { return obj["consent"] == nil },
+}

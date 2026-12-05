@@ -23,6 +23,9 @@ Required API key permissions: `external_services:read`, `external_services:write
 resource "temps_service_link" "web_db" {
   service_id = temps_service.db.id
   project_id = temps_project.web.id
+
+  # The application reads DATABASE_URL: inject POSTGRES_URL under that name too.
+  env_aliases = { DATABASE_URL = "POSTGRES_URL" }
 }
 ```
 
@@ -38,6 +41,7 @@ resource "temps_service_link" "web_db" {
 
 - `custom_database_name` (String) Database name when `database_provisioning_mode` is `custom`.
 - `database_provisioning_mode` (String) Which logical database deployments receive: `project` (one per project, the default), `project_environment` (one per environment) or `custom` (`custom_database_name`).
+- `env_aliases` (Map of String) Extra names for injected variables, app name to injected name, for example `{ DATABASE_URL = "POSTGRES_URL" }`: deployments receive both. Temps does not return the aliases, so they are not checked for drift and are not imported. Needs a Temps server from 2026-11-27 on; older servers ignore it.
 
 ### Read-Only
 

@@ -646,3 +646,27 @@ func sameJSON(a, b any) bool {
 	jb, errB := json.Marshal(b)
 	return errA == nil && errB == nil && jsonEqual(string(ja), string(jb))
 }
+
+// A PowerDNS Authoritative Server is a DNS provider like the others: its
+// credentials get the type from provider_type.
+func TestUnitDNSProviderPowerDNS(t *testing.T) {
+	f := newEngineFake(t)
+	runEngine(t, []resource.TestStep{{
+		Config: f.config(`
+resource "temps_dns_provider" "pdns" {
+  name          = "pdns"
+  provider_type = "powerdns"
+  credentials   = jsonencode({ api_url = "http://pdns.internal:8081", api_key = "k-1", server_id = "localhost" })
+}`),
+		ConfigPlanChecks: emptyPlanAfterApply(),
+		Check: func(*terraform.State) error {
+			var creds map[string]any
+			f.with(func() { creds, _ = f.bodies["POST /api/dns-providers"]["credentials"].(map[string]any) })
+			want := map[string]any{"type": "powerdns", "api_url": "http://pdns.internal:8081", "api_key": "k-1", "server_id": "localhost"}
+			if fmt.Sprint(creds) != fmt.Sprint(want) {
+				return fmt.Errorf("create sent credentials %v, want %v", creds, want)
+			}
+			return nil
+		},
+	}}, nil)
+}

@@ -22,6 +22,8 @@ Required API key permissions: `settings:read`, `settings:write`.
 resource "temps_node_public_ingress" "edge" {
   node_id = 3
   enabled = true
+  # Keep serving for a day from the last snapshot when the control plane is unreachable.
+  lease_secs = 86400
 }
 ```
 
@@ -37,6 +39,7 @@ resource "temps_node_public_ingress" "edge" {
 
 - `http_port` (Number) HTTP port.
 - `https_port` (Number) HTTPS port.
+- `lease_secs` (Number) Seconds the worker keeps serving public traffic from its last snapshot while it cannot reach the control plane; Temps' default (seven days) when unset. Needs a Temps server from 2026-12-03 on.
 - `listen_address` (String) Local address to listen on; every address when unset.
 - `public_address` (String) Address visitors reach; detected when unset.
 

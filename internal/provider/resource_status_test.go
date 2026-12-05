@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -20,7 +21,7 @@ const (
 	domainAddr  = "temps_status_page_domain.custom"
 )
 
-func monitorConfig(h *harness, name, checkPath string) string {
+func monitorConfig(h *harness, name, checkPath string, extra ...string) string {
 	return h.config(h.projectConfig("mon")+`
 resource "temps_monitor" "web" {
   project_id     = temps_project.parent.id
@@ -28,17 +29,37 @@ resource "temps_monitor" "web" {
   name           = %q
   monitor_type   = "health"
   check_path     = %q
-}`, name, checkPath)
+  %s
+}`, name, checkPath, strings.Join(extra, "\n  "))
+}
+
+// sameID checks that addr keeps the ID recorded in *id, recording it first.
+func sameID(addr string, id *string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		if *id == "" {
+			*id = rs.Primary.ID
+		} else if rs.Primary.ID != *id {
+			return fmt.Errorf("%s was replaced: ID %s, was %s", addr, rs.Primary.ID, *id)
+		}
+		return nil
+	}
 }
 
 func monitorSteps(h *harness) []resource.TestStep {
+	var id string
 	return []resource.TestStep{
 		{
 			Config:           monitorConfig(h, "web", "/healthz"),
 			ConfigPlanChecks: emptyPlanAfterApply(),
 			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(monitorAddr, &id),
 				resource.TestCheckResourceAttr(monitorAddr, "check_path", "/healthz"),
 				resource.TestCheckResourceAttr(monitorAddr, "check_interval_seconds", "60"),
+				resource.TestCheckResourceAttr(monitorAddr, "accepted_statuses.#", "0"),
 				resource.TestMatchResourceAttr(monitorAddr, "monitor_url", regexp.MustCompile(`/healthz$`)),
 			),
 		},
@@ -49,11 +70,102 @@ func monitorSteps(h *harness) []resource.TestStep {
 			Check:            resource.TestCheckResourceAttr(monitorAddr, "check_path", "/ready"),
 		},
 		{
-			Config:           monitorConfig(h, "web-renamed", "/ready"),
+			// Renaming, rescheduling and accepting other statuses keep the
+			// monitor and its history.
+			Config: monitorConfig(h, "web-renamed", "/ready", "check_interval_seconds = 120",
+				`accepted_statuses = ["2xx", "401", "500-503"]`),
+			ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(monitorAddr, &id),
+				resource.TestCheckResourceAttr(monitorAddr, "name", "web-renamed"),
+				resource.TestCheckResourceAttr(monitorAddr, "check_interval_seconds", "120"),
+				resource.TestCheckResourceAttr(monitorAddr, "accepted_statuses.#", "3"),
+				resource.TestCheckResourceAttr(monitorAddr, "accepted_statuses.2", "500-503"),
+			),
+		},
+		{
+			// Removing the argument restores the default.
+			Config:           monitorConfig(h, "web-renamed", "/ready", "check_interval_seconds = 120"),
+			ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(monitorAddr, &id),
+				resource.TestCheckResourceAttr(monitorAddr, "accepted_statuses.#", "0"),
+			),
+		},
+		{
+			Config:           webMonitorConfig(h),
 			ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionReplace),
-			Check:            resource.TestCheckResourceAttr(monitorAddr, "name", "web-renamed"),
+			Check:            resource.TestCheckResourceAttr(monitorAddr, "monitor_type", "web"),
 		},
 	}
+}
+
+func webMonitorConfig(h *harness) string {
+	return h.config(h.projectConfig("mon") + `
+resource "temps_monitor" "web" {
+  project_id     = temps_project.parent.id
+  environment_id = data.temps_environment.production.id
+  name           = "web-renamed"
+  monitor_type   = "web"
+  check_path     = "/ready"
+}`)
+}
+
+// A server from v0.1.0-beta.63 to beta.65 renames in place but has no
+// accepted statuses: leaving them out works, setting them is refused.
+func TestUnitMonitorBeforeAcceptedStatuses(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.monitorRelease = "beta.65"
+	var id string
+	h.run([]resource.TestStep{
+		{Config: monitorConfig(h, "web", "/healthz"), ConfigPlanChecks: emptyPlanAfterApply(), Check: sameID(monitorAddr, &id)},
+		{
+			Config:           monitorConfig(h, "web-renamed", "/healthz", "check_interval_seconds = 90"),
+			ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.ComposeAggregateTestCheckFunc(sameID(monitorAddr, &id), resource.TestCheckResourceAttr(monitorAddr, "name", "web-renamed")),
+		},
+		{
+			Config:      monitorConfig(h, "web-renamed", "/healthz", "check_interval_seconds = 90", `accepted_statuses = ["2xx"]`),
+			ExpectError: regexp.MustCompile(`(?s)kept its accepted_statuses.*2026-12-03`),
+		},
+	}, h.monitorDestroyed())
+}
+
+func TestUnitMonitorAcceptedStatusesOnCreateOldServer(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.monitorRelease = "beta.65"
+	h.run([]resource.TestStep{{
+		Config:      monitorConfig(h, "web", "/healthz", `accepted_statuses = ["2xx"]`),
+		ExpectError: regexp.MustCompile(`does not support accepted_statuses`),
+	}}, h.monitorDestroyed())
+}
+
+// v0.1.0-beta.62 changes only check_path: a rename fails with what to do.
+func TestUnitMonitorRenameOnBeta62(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.monitorRelease = "beta.62"
+	h.run([]resource.TestStep{
+		{Config: monitorConfig(h, "web", "/healthz"), ConfigPlanChecks: emptyPlanAfterApply()},
+		{Config: monitorConfig(h, "web", "/ready"), ConfigPlanChecks: expectAction(monitorAddr, plancheck.ResourceActionUpdate)},
+		{
+			Config:      monitorConfig(h, "web-renamed", "/live"),
+			ExpectError: regexp.MustCompile(`(?s)kept its name.*beta\.63`),
+		},
+	}, h.monitorDestroyed())
+}
+
+func TestUnitMonitorAcceptedStatusesValidation(t *testing.T) {
+	h := unitHarness(t)
+	for _, bad := range []string{`["2XX"]`, `["600"]`, `["2xx", "2xx"]`, `[" 200"]`, `["299-200x"]`} {
+		h.run([]resource.TestStep{{
+			Config:      monitorConfig(h, "web", "/healthz", "accepted_statuses = "+bad),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`accepted_statuses`),
+		}}, nil)
+	}
+	h.run([]resource.TestStep{{
+		Config: monitorConfig(h, " web", "/healthz"), PlanOnly: true, ExpectError: regexp.MustCompile(`trims`),
+	}}, nil)
 }
 
 func (h *harness) monitorDestroyed() resource.TestCheckFunc {

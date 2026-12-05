@@ -45,9 +45,10 @@ type CreateCronMonitorRequest struct {
 	Config        CronMonitorConfig `json:"config"`
 }
 
-// UpdateCronMonitorRequest is the body of PATCH .../cron-monitors/{id}. The
-// server replaces the whole config, resetting omitted tolerances to their
-// defaults, so callers send every field.
+// UpdateCronMonitorRequest is the body of PATCH .../cron-monitors/{id}.
+// Released servers up to v0.1.0-beta.65 replace the whole config, resetting
+// omitted tolerances to their defaults; later ones merge it into the stored
+// one. Callers send every field, which works on both.
 type UpdateCronMonitorRequest struct {
 	Config  *CronMonitorConfig `json:"config,omitempty"`
 	Enabled *bool              `json:"enabled,omitempty"`

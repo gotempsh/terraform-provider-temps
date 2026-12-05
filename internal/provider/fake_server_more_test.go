@@ -48,6 +48,8 @@ type moreFake struct {
 	// funnelPageHook runs before the funnel list answers a page request.
 	funnelPageHook func(page int)
 
+	sync *syncState // endpoints added from 2026-11-27 on
+
 	requests []string // "METHOD path[?query]"
 	bodies   map[string]map[string]any
 }
