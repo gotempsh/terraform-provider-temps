@@ -4,7 +4,7 @@ page_title: "temps_feature_flag Resource - temps"
 subcategory: ""
 description: |-
   A project feature flag. Set per-environment values and kill switches with temps_feature_flag_environment.
-  Temps never hard-deletes flags: destroying this resource archives the flag, and its key stays reserved. Creating a flag whose key belongs to an archived flag of the same value_type restores that flag, clears its old environment overrides and applies this configuration. Changing key or value_type therefore needs a new key: Temps cannot reuse an archived key for a different type.
+  Destroying this resource archives the flag, and its key stays reserved, unless purge_on_destroy is set. Creating a flag whose key belongs to an archived flag of the same value_type restores that flag, clears its old environment overrides and applies this configuration. Changing key or value_type therefore needs a new key: Temps cannot reuse an archived key for a different type.
   Import with <project_id>/<key>.
   Required API key permissions: flags:read, flags:write, flags:delete.
 ---
@@ -13,7 +13,7 @@ description: |-
 
 A project feature flag. Set per-environment values and kill switches with `temps_feature_flag_environment`.
 
-Temps never hard-deletes flags: destroying this resource archives the flag, and its key stays reserved. Creating a flag whose key belongs to an archived flag of the same `value_type` restores that flag, clears its old environment overrides and applies this configuration. Changing `key` or `value_type` therefore needs a new key: Temps cannot reuse an archived key for a different type.
+Destroying this resource archives the flag, and its key stays reserved, unless `purge_on_destroy` is set. Creating a flag whose key belongs to an archived flag of the same `value_type` restores that flag, clears its old environment overrides and applies this configuration. Changing `key` or `value_type` therefore needs a new key: Temps cannot reuse an archived key for a different type.
 
 Import with `<project_id>/<key>`.
 
@@ -52,6 +52,7 @@ resource "temps_feature_flag" "checkout_limits" {
 
 - `client_visible` (Boolean) Whether browsers may evaluate the flag through the public endpoint. Defaults to `false`.
 - `description` (String) What the flag controls.
+- `purge_on_destroy` (Boolean) Delete the flag for good when the resource is destroyed (or replaced), with its environment values, so its key can be used again, also for another `value_type`. Defaults to `false`: the flag is only archived. Needs a Temps server from 2026-11-28 on; older servers only archive it, with a warning.
 
 ### Read-Only
 

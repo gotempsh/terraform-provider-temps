@@ -200,6 +200,18 @@ resource "temps_feature_flag" "checkout" {
 %s`, valueType, defaultValue, envBlock)
 }
 
+// flagConfigWith is the flag alone, with extra arguments.
+func flagConfigWith(h *harness, valueType, defaultValue, extra string) string {
+	return h.config(h.projectConfig("flag")+`
+resource "temps_feature_flag" "checkout" {
+  project_id    = temps_project.parent.id
+  key           = "checkout.config"
+  value_type    = %q
+  default_value = %s
+  %s
+}`, valueType, defaultValue, extra)
+}
+
 const flagEnvBlock = `
 resource "temps_feature_flag_environment" "checkout_prod" {
   project_id     = temps_project.parent.id
@@ -282,6 +294,74 @@ func TestUnitFeatureFlag(t *testing.T) {
 func TestAccFeatureFlag(t *testing.T) {
 	h := accHarness(t)
 	h.run(flagSteps(h), h.flagsArchived())
+}
+
+// purge_on_destroy deletes the flag for good, so its key can come back with
+// another type.
+func TestUnitFeatureFlagPurge(t *testing.T) {
+	h := unitHarness(t)
+	purge := "purge_on_destroy = true"
+	h.run([]resource.TestStep{
+		{
+			Config:           flagConfigWith(h, "json", `jsonencode({ retries = 1 })`, purge),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check:            resource.TestCheckResourceAttr(flagAddr, "purge_on_destroy", "true"),
+		},
+		// Temps does not store it: an import reads it as false.
+		{ResourceName: flagAddr, ImportState: true, ImportStateVerify: true, ImportStateVerifyIgnore: []string{"default_value", "purge_on_destroy"},
+			ImportStateIdFunc: stateID(flagAddr, "project_id", "key")},
+		{Config: h.config(h.projectConfig("flag")), Check: h.flagGone("checkout.config")},
+		{
+			// The key is free again, even for another type.
+			Config:           flagConfigWith(h, "bool", `jsonencode(true)`, purge),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check:            resource.TestCheckResourceAttr(flagAddr, "value_type", "bool"),
+		},
+		{
+			// Turning it off changes nothing in Temps.
+			Config:           flagConfigWith(h, "bool", `jsonencode(true)`, ""),
+			ConfigPlanChecks: expectAction(flagAddr, plancheck.ResourceActionUpdate),
+		},
+	}, h.flagsArchived())
+	var patches int
+	h.fake.with(func() {
+		for _, r := range h.fake.requests {
+			if strings.HasPrefix(r, "PATCH /api/projects/") && strings.Contains(r, "/flags/") {
+				patches++
+			}
+		}
+	})
+	if patches != 0 {
+		t.Fatalf("%d flag PATCHes, want none", patches)
+	}
+}
+
+// A server without purge only archives, and says so.
+func TestUnitFeatureFlagPurgeOldServer(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.x.legacyFlags = true
+	h.run([]resource.TestStep{
+		{Config: flagConfigWith(h, "json", `jsonencode({ retries = 1 })`, "purge_on_destroy = true")},
+		{Config: h.config(h.projectConfig("flag")), Check: h.flagsArchived()},
+		{Config: flagConfigWith(h, "bool", `jsonencode(true)`, ""), ExpectError: regexp.MustCompile(`archived as a json flag`)},
+	}, nil)
+}
+
+func (h *harness) flagGone(key string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		var n int
+		h.fake.with(func() {
+			for k := range h.fake.x.flags {
+				if strings.HasSuffix(k, "/"+key) {
+					n++
+				}
+			}
+		})
+		if n != 0 {
+			return fmt.Errorf("flag %s still exists", key)
+		}
+		return nil
+	}
 }
 
 func TestUnitFeatureFlagValidation(t *testing.T) {

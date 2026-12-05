@@ -41,6 +41,9 @@ type fakeExtra struct {
 	// a route, as released servers up to v0.1.0-beta.65 do. By default that
 	// is a 409, as in Temps from 2026-11-28 on.
 	legacyRoutes bool
+	// legacyFlags ignores ?purge=true like releases before 2026-11-28,
+	// which only archive.
+	legacyFlags bool
 }
 
 type fakeGroupVar struct {
@@ -289,10 +292,28 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		writeJSON(w, 200, fl)
 	})
 	h("DELETE /api/projects/{pid}/flags/{key}", func(w http.ResponseWriter, r *http.Request) {
-		if fl := flag(w, r); fl != nil {
-			fl.ArchivedAt = ptr("2026-01-01T00:00:00Z")
-			writeJSON(w, 200, map[string]any{"key": fl.Key, "archived_at": fl.ArchivedAt})
+		fl := flag(w, r)
+		if fl == nil {
+			return
 		}
+		if r.URL.Query().Get("purge") == "true" && !x.legacyFlags {
+			if fl.ArchivedAt == nil {
+				problem(w, 409, "Feature Flag Not Archived", fmt.Sprintf("Feature flag '%s' in project %s is not archived; archive it with "+
+					"DELETE /projects/%s/flags/%s before purging it", fl.Key, r.PathValue("pid"), r.PathValue("pid"), fl.Key))
+				return
+			}
+			delete(x.flags, fmt.Sprintf("%d/%s", pathID(r, "pid"), fl.Key))
+			writeJSON(w, 200, map[string]any{"key": fl.Key, "archived_at": fl.ArchivedAt, "purged": true})
+			return
+		}
+		if fl.ArchivedAt == nil {
+			fl.ArchivedAt = ptr("2026-01-01T00:00:00Z")
+		}
+		body := map[string]any{"key": fl.Key, "archived_at": fl.ArchivedAt}
+		if !x.legacyFlags {
+			body["purged"] = false
+		}
+		writeJSON(w, 200, body)
 	})
 	h("POST /api/projects/{pid}/flags/{key}/restore", func(w http.ResponseWriter, r *http.Request) {
 		if fl := flag(w, r); fl != nil {

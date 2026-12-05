@@ -44,6 +44,8 @@ type featureFlagModel struct {
 	DefaultValue  types.String `tfsdk:"default_value"`
 	Description   types.String `tfsdk:"description"`
 	ClientVisible types.Bool   `tfsdk:"client_visible"`
+	// PurgeOnDestroy is configuration only: Temps does not store it.
+	PurgeOnDestroy types.Bool `tfsdk:"purge_on_destroy"`
 }
 
 // checkFlagValue reports why a JSON value does not fit a flag type, or "".
@@ -77,7 +79,7 @@ func (r *featureFlagResource) Schema(_ context.Context, _ resource.SchemaRequest
 	replaceStr := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A project feature flag. Set per-environment values and kill switches with `temps_feature_flag_environment`.\n\n" +
-			"Temps never hard-deletes flags: destroying this resource archives the flag, and its key stays reserved. " +
+			"Destroying this resource archives the flag, and its key stays reserved, unless `purge_on_destroy` is set. " +
 			"Creating a flag whose key belongs to an archived flag of the same `value_type` restores that flag, " +
 			"clears its old environment overrides and applies this configuration. Changing `key` or `value_type` therefore " +
 			"needs a new key: Temps cannot reuse an archived key for a different type.\n\n" +
@@ -102,6 +104,10 @@ func (r *featureFlagResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
 			"client_visible": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
 				MarkdownDescription: "Whether browsers may evaluate the flag through the public endpoint. Defaults to `false`."},
+			"purge_on_destroy": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+				MarkdownDescription: "Delete the flag for good when the resource is destroyed (or replaced), with its environment " +
+					"values, so its key can be used again, also for another `value_type`. Defaults to `false`: the flag is only " +
+					"archived. Needs a Temps server from 2026-11-28 on; older servers only archive it, with a warning."},
 		},
 	}
 }
@@ -125,6 +131,9 @@ func (m *featureFlagModel) fromAPI(projectID int64, f *client.FeatureFlag) {
 	m.DefaultValue = jsonValue(m.DefaultValue, f.DefaultValue)
 	m.Description = types.StringPointerValue(f.Description)
 	m.ClientVisible = types.BoolValue(f.ClientVisible)
+	if m.PurgeOnDestroy.IsNull() || m.PurgeOnDestroy.IsUnknown() { // an import
+		m.PurgeOnDestroy = types.BoolValue(false)
+	}
 }
 
 func (r *featureFlagResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -207,9 +216,17 @@ func (r *featureFlagResource) Read(ctx context.Context, req resource.ReadRequest
 }
 
 func (r *featureFlagResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan featureFlagModel
+	var plan, state featureFlagModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	// purge_on_destroy alone changes nothing in Temps.
+	unchanged := state
+	unchanged.PurgeOnDestroy = plan.PurgeOnDestroy
+	if unchanged == plan {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		return
 	}
 	pid, key := plan.ProjectID.ValueInt64(), plan.Key.ValueString()
@@ -231,9 +248,28 @@ func (r *featureFlagResource) Delete(ctx context.Context, req resource.DeleteReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	pid := state.ProjectID.ValueInt64()
-	if err := r.client.ArchiveFeatureFlag(ctx, pid, state.Key.ValueString()); err != nil && !client.IsNotFound(err) {
+	pid, key := state.ProjectID.ValueInt64(), state.Key.ValueString()
+	err := r.client.ArchiveFeatureFlag(ctx, pid, key)
+	if client.IsNotFound(err) {
+		return
+	}
+	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to archive feature flag "+state.Key.String()+" in project "+formatID(pid), err, flagPermissions)
+		return
+	}
+	if !state.PurgeOnDestroy.ValueBool() {
+		return
+	}
+	// Only an archived flag can be purged, hence the archive first.
+	purged, err := r.client.PurgeFeatureFlag(ctx, pid, key)
+	if err != nil && !client.IsNotFound(err) {
+		addAPIError(&resp.Diagnostics, "Unable to purge feature flag "+state.Key.String()+" in project "+formatID(pid), err, flagPermissions)
+		return
+	}
+	if err == nil && !purged {
+		resp.Diagnostics.AddWarning("Feature flag "+key+" was archived, not purged",
+			fmt.Sprintf("This Temps server cannot delete flags for good (that needs a server from 2026-11-28 on), so flag %q of project %d "+
+				"was archived and its key stays reserved.", key, pid))
 	}
 }
 

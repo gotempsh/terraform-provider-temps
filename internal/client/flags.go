@@ -119,6 +119,18 @@ func (c *Client) ArchiveFeatureFlag(ctx context.Context, projectID int64, key st
 	return c.do(ctx, http.MethodDelete, flagPath(projectID, key), nil, nil, nil)
 }
 
+// PurgeFeatureFlag deletes an archived flag for good, freeing its key, with
+// DELETE /projects/{id}/flags/{key}?purge=true. It reports false when the
+// server only archived the flag again: releases before purge ignore the
+// parameter and answer without `purged`.
+func (c *Client) PurgeFeatureFlag(ctx context.Context, projectID int64, key string) (bool, error) {
+	var out struct {
+		Purged bool `json:"purged"`
+	}
+	err := c.do(ctx, http.MethodDelete, flagPath(projectID, key), url.Values{"purge": {"true"}}, nil, &out)
+	return out.Purged, err
+}
+
 // RestoreFeatureFlag un-archives a feature flag.
 func (c *Client) RestoreFeatureFlag(ctx context.Context, projectID int64, key string) (*FeatureFlag, error) {
 	var f FeatureFlag
