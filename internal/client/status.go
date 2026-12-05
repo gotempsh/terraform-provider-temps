@@ -20,6 +20,9 @@ type Monitor struct {
 	MonitorURL           string  `json:"monitor_url"`
 	IsActive             bool    `json:"is_active"`
 	IsManaged            bool    `json:"is_managed"`
+	// AcceptedStatuses is nil from servers older than 2026-12-03, which
+	// have no such setting; empty means the default, any answer below 500.
+	AcceptedStatuses *[]string `json:"accepted_statuses"`
 }
 
 // CreateMonitorRequest is the body of POST /projects/{id}/monitors.
@@ -29,6 +32,19 @@ type CreateMonitorRequest struct {
 	EnvironmentID        int64   `json:"environment_id"`
 	CheckPath            *string `json:"check_path,omitempty"`
 	CheckIntervalSeconds *int64  `json:"check_interval_seconds,omitempty"`
+	// AcceptedStatuses is left out when empty, so older servers never see it.
+	AcceptedStatuses []string `json:"accepted_statuses,omitempty"`
+}
+
+// UpdateMonitorRequest is the body of PATCH /monitors/{id}: fields left nil
+// keep their value. Servers from v0.1.0-beta.63 on change the name and
+// interval in place, servers from 2026-12-03 on the accepted statuses;
+// v0.1.0-beta.62 only changes check_path, which it requires.
+type UpdateMonitorRequest struct {
+	Name                 *string   `json:"name,omitempty"`
+	CheckIntervalSeconds *int64    `json:"check_interval_seconds,omitempty"`
+	CheckPath            *string   `json:"check_path,omitempty"`
+	AcceptedStatuses     *[]string `json:"accepted_statuses,omitempty"`
 }
 
 // CreateMonitor creates a monitor.
@@ -43,12 +59,10 @@ func (c *Client) GetMonitor(ctx context.Context, id int64) (*Monitor, error) {
 	return &m, c.do(ctx, http.MethodGet, idPath("/monitors/%d", id), nil, nil, &m)
 }
 
-// UpdateMonitorCheckPath changes the path a monitor probes (the only field
-// the API updates in place).
-func (c *Client) UpdateMonitorCheckPath(ctx context.Context, id int64, checkPath string) (*Monitor, error) {
+// UpdateMonitor changes a monitor in place, keeping its ID and history.
+func (c *Client) UpdateMonitor(ctx context.Context, id int64, req UpdateMonitorRequest) (*Monitor, error) {
 	var m Monitor
-	body := map[string]string{"check_path": checkPath}
-	return &m, c.do(ctx, http.MethodPatch, idPath("/monitors/%d", id), nil, body, &m)
+	return &m, c.do(ctx, http.MethodPatch, idPath("/monitors/%d", id), nil, req, &m)
 }
 
 // DeleteMonitor deletes a monitor.

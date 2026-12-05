@@ -4,7 +4,13 @@
 package provider
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/gotempsh/terraform-provider-temps/internal/client"
 )
 
 // Status pages, product analytics, error tracking, project policies and
@@ -292,7 +298,9 @@ var projectIdenticalBuildsSpec = &gspec{
 		{Name: "mode", Kind: kString, Required: true, OneOf: []string{"parallel", "queue", "share"},
 			Desc: "`parallel` builds again, `queue` waits for the running build, `share` reuses its image."},
 		{Name: "scope", Kind: kString, Optional: true, OneOf: []string{"fingerprint", "source"},
-			Desc: "What makes two builds identical: the build inputs, or the source commit."},
+			Desc: "Which builds wait for each other: `source` (Temps' default) every build of the same repository and " +
+				"build path, whatever the commit or build-time values; `fingerprint` only builds with the same inputs. " +
+				"Reusing an image always needs the same inputs."},
 		{Name: "reuse_window_seconds", Kind: kInt, Computed: true, Desc: "How recent a build may be to be reused."},
 	},
 	Create: gop{Method: http.MethodPut, Path: "/projects/{project_id}/identical-builds"},
@@ -401,12 +409,41 @@ var nodePublicIngressSpec = &gspec{
 		{Name: "https_port", Kind: kInt, Optional: true, Desc: "HTTPS port."},
 		{Name: "listen_address", Kind: kString, Clearable: true, Desc: "Local address to listen on; every address when unset."},
 		{Name: "public_address", Kind: kString, Clearable: true, Desc: "Address visitors reach; detected when unset."},
+		{Name: "lease_secs", Kind: kInt, Clearable: true,
+			Desc: "Seconds the worker keeps serving public traffic from its last snapshot while it cannot reach the " +
+				"control plane; Temps' default (seven days) when unset. Needs a Temps server from 2026-12-03 on."},
 		{Name: "effective_public_address", Kind: kString, Computed: true, Volatile: true, Desc: "Address in use."},
 		{Name: "running", Kind: kBool, Computed: true, Volatile: true, Desc: "Whether the listener runs."},
 	},
 	Create: gop{Method: http.MethodPut, Path: "/internal/nodes/{node_id}/public-ingress/settings"},
 	Read:   gop{Path: "/internal/nodes/{node_id}/public-ingress/settings"},
 	Update: gop{Method: http.MethodPut, Path: "/internal/nodes/{node_id}/public-ingress/settings"},
+	// The lease has its own endpoint; the settings PUT does not take it.
+	BodyHook: func(body map[string]any, _ gvals, _ bool) { delete(body, "lease_secs") },
+	AfterWrite: func(ctx context.Context, c *client.Client, plan, prior gvals, _ string) error {
+		lease, _ := plan["lease_secs"].(types.Int64)
+		if prior == nil && lease.IsNull() {
+			return nil // nothing configured: leave the lease to Temps
+		}
+		if prior != nil {
+			if was, ok := prior["lease_secs"].(types.Int64); ok && was.Equal(lease) {
+				return nil
+			}
+		}
+		var v any // null goes back to the default
+		if known(lease) {
+			v = lease.ValueInt64()
+		}
+		_, err := c.Raw(ctx, http.MethodPut, renderPath("/internal/nodes/{node_id}/public-ingress/lease", plan, ""), nil,
+			map[string]any{"lease_secs": v})
+		if client.IsUnsupported(err) {
+			if v == nil {
+				return nil // a server without leases always uses its default
+			}
+			return fmt.Errorf("this Temps server has no public ingress lease (it needs a server from 2026-12-03 on); remove lease_secs or upgrade Temps: %w", err)
+		}
+		return err
+	},
 }
 
 var ingressHostnameSpec = &gspec{

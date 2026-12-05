@@ -141,6 +141,9 @@ type LinkServiceRequest struct {
 	ProjectID                int64   `json:"project_id"`
 	DatabaseProvisioningMode *string `json:"database_provisioning_mode,omitempty"`
 	CustomDatabaseName       *string `json:"custom_database_name,omitempty"`
+	// EnvAliases maps extra variable names to injected ones (Temps from
+	// 2026-11-27 on); left out when empty.
+	EnvAliases map[string]string `json:"env_aliases,omitempty"`
 }
 
 // LinkService links a service to a project.

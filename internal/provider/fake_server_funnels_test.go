@@ -47,6 +47,9 @@ func (f *moreFake) funnelRoutes(h moreHandler) {
 		if _, ok := knownParent(w, r, "pid", "project", moreProjects); !ok {
 			return
 		}
+		if f.funnelPageHook != nil {
+			f.funnelPageHook(queryInt(r, "page", 1))
+		}
 		if f.funnelList != "" && !legacy() {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(f.funnelList))

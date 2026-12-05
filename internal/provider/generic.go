@@ -100,7 +100,12 @@ type gfield struct {
 	// Subset (kJSON): the server fills in defaults; keep the configured
 	// document while every configured key still has the configured value.
 	Subset bool
-	OneOf  []string
+	// SubsetCanon (with Subset) rewrites the configured document the way
+	// the spec's Normalize rewrites the server's (dropping values that mean
+	// "not set") before the two are compared, so a configured default the
+	// server leaves out still counts as matching.
+	SubsetCanon func(map[string]any)
+	OneOf       []string
 	// Default for an optional string, bool, int or string list ([]string)
 	// left out of configuration. Matching the server's own default makes
 	// removing the attribute restore it, on endpoints that leave an absent
@@ -905,7 +910,7 @@ func fromJSON(f *gfield, raw any, prior attr.Value) (attr.Value, error) {
 			return bad()
 		}
 		p, _ := prior.(types.String)
-		if known(p) && f.Subset && jsonSubset(p.ValueString(), string(b)) {
+		if known(p) && f.Subset && jsonSubsetCanon(p.ValueString(), string(b), f.SubsetCanon) {
 			return p, nil
 		}
 		return jsonValue(p, b), nil
@@ -941,9 +946,18 @@ func kindName(k fieldKind) string {
 // jsonSubset reports whether every key of the configured document has the
 // same value in the server's (which may hold more keys).
 func jsonSubset(configured, server string) bool {
+	return jsonSubsetCanon(configured, server, nil)
+}
+
+// jsonSubsetCanon is jsonSubset after canon (when set) has rewritten the
+// configured document, if it is an object.
+func jsonSubsetCanon(configured, server string, canon func(map[string]any)) bool {
 	var a, b any
 	if json.Unmarshal([]byte(configured), &a) != nil || json.Unmarshal([]byte(server), &b) != nil {
 		return false
+	}
+	if m, ok := a.(map[string]any); ok && canon != nil {
+		canon(m)
 	}
 	return subsetOf(a, b)
 }
@@ -1106,7 +1120,28 @@ func (r *genericResource) readObject(ctx context.Context, v gvals, id string) (m
 		}
 		return obj, nil
 	}
+	// Temps lists newest first, so an object deleted while the list is read
+	// moves every older one a place forward, possibly onto a page already
+	// read: when the list's total changes during a read that found nothing,
+	// the list is read again.
+	const walks = 3
+	for range walks {
+		obj, stable, err := r.walkList(ctx, p, v, id)
+		if err != nil || obj != nil || stable {
+			return obj, err
+		}
+	}
+	return nil, fmt.Errorf("GET %s: the list changed each of the %d times it was read; try again", p, walks)
+}
+
+// walkList is one read of the list at Read for readObject, page by page.
+// It returns the object with the ID, or nil when no page has it; stable
+// reports whether the list's total stayed the same across the pages read.
+func (r *genericResource) walkList(ctx context.Context, p string, v gvals, id string) (obj map[string]any, stable bool, err error) {
+	s := r.s
 	const pageSize = 100
+	total := int64(-1)
+	stable = true
 	for page := 1; page <= 1000; page++ {
 		q := s.Read.query(v)
 		if s.Paged {
@@ -1118,29 +1153,62 @@ func (r *genericResource) readObject(ctx context.Context, v gvals, id string) (m
 		}
 		raw, err := r.client.Raw(ctx, "GET", p, q, nil)
 		if client.IsNotFound(err) {
-			return nil, nil
+			return nil, true, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		items, whole, err := s.listItems(raw)
 		if err != nil {
-			return nil, fmt.Errorf("GET %s: %w", p, err)
+			return nil, false, fmt.Errorf("GET %s: %w", p, err)
 		}
 		for _, it := range items {
 			obj := asObject(it)
 			if k, ok := getPath(obj, s.idKey()); ok && rawString(k) == id {
 				if s.Gone != nil && s.Gone(obj) {
-					return nil, nil
+					return nil, true, nil
 				}
-				return obj, nil
+				return obj, true, nil
 			}
 		}
-		if whole || !s.Paged || len(items) < pageSize {
-			return nil, nil
+		if whole || !s.Paged {
+			return nil, true, nil
+		}
+		if n, ok := s.listTotal(raw); ok {
+			if total >= 0 && n != total {
+				stable = false
+			}
+			total = n
+		}
+		if len(items) < pageSize {
+			return nil, stable, nil
 		}
 	}
-	return nil, nil
+	return nil, stable, nil
+}
+
+// listTotal is the number of items a page envelope says the whole list has,
+// read next to its items.
+func (s *gspec) listTotal(raw any) (int64, bool) {
+	if s.ListKey == "" {
+		return 0, false
+	}
+	key := "total"
+	if i := strings.LastIndex(s.ListKey, "."); i >= 0 {
+		key = s.ListKey[:i+1] + key
+	}
+	got, ok := getPath(unwrap(raw, s.Read.Envelope), key)
+	if !ok {
+		return 0, false
+	}
+	switch n := got.(type) {
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	case float64:
+		return int64(n), true
+	}
+	return 0, false
 }
 
 // listItems is the items of one answer from the list at Read. whole reports

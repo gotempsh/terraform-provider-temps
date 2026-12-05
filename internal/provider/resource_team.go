@@ -258,7 +258,13 @@ func (r *projectAccessResource) Update(ctx context.Context, req resource.UpdateR
 		return
 	}
 	pid, tid := plan.ProjectID.ValueInt64(), plan.TeamID.ValueInt64()
-	a, err := r.client.GrantProjectAccess(ctx, pid, tid, plan.Role.ValueString())
+	role := plan.Role.ValueString()
+	a, err := r.client.UpdateProjectAccessRole(ctx, pid, tid, role)
+	if client.IsUnsupported(err) {
+		// Released servers up to v0.1.0-beta.65 have no PATCH; their POST
+		// upserts and so changes the role.
+		a, err = r.client.GrantProjectAccess(ctx, pid, tid, role)
+	}
 	if err != nil {
 		addAPIError(&resp.Diagnostics, fmt.Sprintf("Unable to change team %d's role on project %d", tid, pid), err, projectAccessPermissions)
 		return

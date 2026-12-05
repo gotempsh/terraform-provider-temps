@@ -7,3 +7,12 @@ resource "temps_backup_schedule" "nightly" {
   service_ids         = [temps_service.db.id]
   tags                = ["nightly"]
 }
+
+# Only the control plane: projects, environment variables, domains and users.
+resource "temps_backup_schedule" "control_plane" {
+  name                  = "control-plane"
+  schedule_expression   = "0 30 2 * * *"
+  retention_period      = 30
+  service_ids           = []
+  include_control_plane = true
+}

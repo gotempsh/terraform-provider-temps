@@ -53,6 +53,7 @@ type serviceModel struct {
 	Topology           types.String   `tfsdk:"topology"`
 	NodeID             types.Int64    `tfsdk:"node_id"`
 	Parameters         types.Map      `tfsdk:"parameters"`
+	Env                types.Map      `tfsdk:"env"`
 	DeletionProtection types.Bool     `tfsdk:"deletion_protection"`
 	Status             types.String   `tfsdk:"status"`
 	HealthCheck        types.Object   `tfsdk:"health_check"`
@@ -120,6 +121,16 @@ func (r *serviceResource) Schema(ctx context.Context, _ resource.SchemaRequest, 
 					"Generated values (an auto-generated password) are not exposed here: " +
 					"use `temps_service_connection`.",
 			},
+			"env": schema.MapAttribute{
+				Optional: true, Sensitive: true, ElementType: types.StringType,
+				MarkdownDescription: "Extra environment variables for the service's container, to tune the upstream image " +
+					"(for example `TZ` on a database or RustFS's `RUSTFS_OBS_*` settings). Temps refuses the names it manages " +
+					"itself (credentials, listen addresses, data paths, `POSTGRES_*`, `TEMPS_*`, proxy and loader settings) and " +
+					"says why. Changing it recreates the container, keeping its data. Values of secret-like names (`*_TOKEN`, " +
+					"`*_PASSWORD`, `*_KEY`, URLs) are masked by Temps and taken as unchanged on refresh. Left out, Terraform does " +
+					"not manage the overrides; removing the argument after setting it removes them. Supported on PostgreSQL " +
+					"(standalone), Redis/KV, MariaDB, MongoDB, RustFS and Garage, with a Temps server from 2026-11-30 on.",
+			},
 			"deletion_protection": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(true),
 				MarkdownDescription: "Refuse to destroy the service while `true` (default).",
@@ -140,6 +151,9 @@ func (r *serviceResource) Schema(ctx context.Context, _ resource.SchemaRequest, 
 func convertParameters(params map[string]string, schemaDef *client.ParameterSchema) (map[string]any, error) {
 	out := make(map[string]any, len(params))
 	for k, v := range params {
+		if k == envOverridesParam {
+			return nil, fmt.Errorf("set container environment overrides with the env argument, not parameters.env")
+		}
 		prop, ok := schemaDef.Properties[k]
 		if !ok {
 			return nil, fmt.Errorf("parameter %q is not supported by this service type; supported: %v", k, keysOf(schemaDef.Properties))
@@ -317,6 +331,109 @@ func (m *serviceModel) fromAPI(d *client.ServiceDetails, configured map[string]s
 	m.Parameters = types.MapValueMust(types.StringType, vals)
 }
 
+// envOverridesParam is the parameter Temps keeps container environment
+// overrides in.
+const envOverridesParam = "env"
+
+// serverEnv is the service's environment overrides as Temps returns them,
+// with secret-like values masked. ok is false when the server reports none
+// at all (also servers older than 2026-11-30, which have no overrides).
+func serverEnv(d *client.ServiceDetails) (map[string]string, bool) {
+	raw, ok := d.CurrentParameters[envOverridesParam]
+	if !ok || raw == nil {
+		return nil, false
+	}
+	if str, isStr := raw.(string); isStr { // stored flattened to a string
+		var decoded map[string]any
+		if json.Unmarshal([]byte(str), &decoded) != nil {
+			return nil, false
+		}
+		raw = decoded
+	}
+	obj, isObj := raw.(map[string]any)
+	if !isObj {
+		return nil, false
+	}
+	out := make(map[string]string, len(obj))
+	for k, v := range obj {
+		if sv, ok := stringifyParam(v); ok {
+			out[k] = sv
+		}
+	}
+	return out, true
+}
+
+// refreshEnv reads the overrides back when Terraform manages them (prior is
+// not nil): masked values keep the prior value, others come from Temps, so
+// a variable changed, added or removed elsewhere shows as a change.
+func refreshEnv(d *client.ServiceDetails, prior map[string]string) map[string]string {
+	if prior == nil {
+		return nil
+	}
+	got, _ := serverEnv(d)
+	out := make(map[string]string, len(got))
+	for k, v := range got {
+		if v == client.MaskedValue {
+			if pv, ok := prior[k]; ok {
+				v = pv
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// envChanges is the update that turns current into planned, as Temps merges
+// it: a value sets a variable, null removes it.
+func envChanges(planned, current map[string]string) map[string]any {
+	out := map[string]any{}
+	for k, v := range planned {
+		if cur, ok := current[k]; !ok || cur != v {
+			out[k] = v
+		}
+	}
+	for k := range current {
+		if _, ok := planned[k]; !ok {
+			out[k] = nil
+		}
+	}
+	return out
+}
+
+// env is the configured overrides, nil when the argument is left out.
+func (r *serviceResource) env(ctx context.Context, m *serviceModel, diags *diag.Diagnostics) map[string]string {
+	if !known(m.Env) {
+		return nil
+	}
+	out := map[string]string{}
+	diags.Append(m.Env.ElementsAs(ctx, &out, false)...)
+	return out
+}
+
+func envValue(env map[string]string) types.Map {
+	if env == nil {
+		return types.MapNull(types.StringType)
+	}
+	vals := make(map[string]attr.Value, len(env))
+	for k, v := range env {
+		vals[k] = types.StringValue(v)
+	}
+	return types.MapValueMust(types.StringType, vals)
+}
+
+// checkEnvApplied fails when overrides were configured and the server kept
+// none: Temps before 2026-11-30 has no overrides.
+func checkEnvApplied(d *client.ServiceDetails, want map[string]string, diags *diag.Diagnostics) {
+	if len(want) == 0 {
+		return
+	}
+	if _, ok := serverEnv(d); !ok {
+		diags.AddAttributeError(path.Root("env"), "Environment overrides not applied",
+			"Temps did not keep the env overrides of this service. Managed services take them from Temps 2026-11-30 on; "+
+				"upgrade Temps or remove the argument.")
+	}
+}
+
 // waitRunning polls until the service is running; failed or stopped ends the wait with an error.
 func (r *serviceResource) waitRunning(ctx context.Context, id int64, name string) (*client.ServiceDetails, error) {
 	var last *client.ServiceDetails
@@ -373,6 +490,10 @@ func (r *serviceResource) Create(ctx context.Context, req resource.CreateRequest
 	if known(plan.DockerImage) {
 		params["docker_image"] = plan.DockerImage.ValueString()
 	}
+	env := r.env(ctx, &plan, &resp.Diagnostics)
+	if len(env) > 0 {
+		params[envOverridesParam] = env
+	}
 	s, err := r.client.CreateService(ctx, client.CreateServiceRequest{
 		Name: plan.Name.ValueString(), ServiceType: stype, Parameters: params,
 		Topology: strPtr(plan.Topology), Version: strPtr(plan.Version), NodeID: int64Ptr(plan.NodeID),
@@ -407,6 +528,8 @@ func (r *serviceResource) Create(ctx context.Context, req resource.CreateRequest
 	plan.nullSettings()
 	if details != nil {
 		plan.fromAPI(details, configured)
+		plan.Env = envValue(refreshEnv(details, env))
+		checkEnvApplied(details, env, &resp.Diagnostics)
 	} else {
 		plan.fromAPI(&client.ServiceDetails{Service: *s}, configured)
 	}
@@ -437,6 +560,7 @@ func (r *serviceResource) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 	state.fromAPI(d, r.params(ctx, &state, &resp.Diagnostics))
+	state.Env = envValue(refreshEnv(d, r.env(ctx, &state, &resp.Diagnostics)))
 	if state.DeletionProtection.IsNull() {
 		state.DeletionProtection = types.BoolValue(true) // import
 	}
@@ -495,6 +619,18 @@ func (r *serviceResource) Update(ctx context.Context, req resource.UpdateRequest
 		}
 		mutated = true
 	}
+	plannedEnv, currentEnv := r.env(ctx, &plan, &resp.Diagnostics), r.env(ctx, &state, &resp.Diagnostics)
+	if !plan.Env.IsUnknown() && !plan.Env.Equal(state.Env) {
+		var update any = envChanges(plannedEnv, currentEnv)
+		if plannedEnv == nil {
+			update = nil // removing the argument removes every override
+		}
+		if _, err := r.client.UpdateServiceParameters(ctx, id, map[string]any{envOverridesParam: update}); err != nil {
+			addAPIError(&resp.Diagnostics, "Unable to change the environment overrides of Temps service "+formatID(id), err, servicePermissions)
+			return
+		}
+		mutated = true
+	}
 	if known(plan.DockerImage) && !plan.DockerImage.Equal(state.DockerImage) {
 		if _, err := r.client.UpgradeService(ctx, id, plan.DockerImage.ValueString()); err != nil {
 			addAPIError(&resp.Diagnostics, "Unable to upgrade Temps service "+formatID(id)+" to "+plan.DockerImage.String(), err, servicePermissions)
@@ -528,6 +664,8 @@ func (r *serviceResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	plan.fromAPI(details, configured)
+	plan.Env = envValue(refreshEnv(details, plannedEnv))
+	checkEnvApplied(details, plannedEnv, &resp.Diagnostics)
 	r.readSettings(ctx, id, &plan, false, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return

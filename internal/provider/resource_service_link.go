@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -36,6 +37,7 @@ type serviceLinkModel struct {
 	ProjectID                types.Int64  `tfsdk:"project_id"`
 	DatabaseProvisioningMode types.String `tfsdk:"database_provisioning_mode"`
 	CustomDatabaseName       types.String `tfsdk:"custom_database_name"`
+	EnvAliases               types.Map    `tfsdk:"env_aliases"`
 }
 
 func (r *serviceLinkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -64,6 +66,14 @@ func (r *serviceLinkResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				MarkdownDescription: "Database name when `database_provisioning_mode` is `custom`.",
 			},
+			"env_aliases": schema.MapAttribute{
+				Optional: true, ElementType: types.StringType,
+				PlanModifiers: []planmodifier.Map{mapplanmodifier.RequiresReplace()},
+				MarkdownDescription: "Extra names for injected variables, app name to injected name, for example " +
+					"`{ DATABASE_URL = \"POSTGRES_URL\" }`: deployments receive both. Temps does not return the aliases, " +
+					"so they are not checked for drift and are not imported. Needs a Temps server from 2026-11-27 on; " +
+					"older servers ignore it.",
+			},
 		},
 	}
 }
@@ -88,8 +98,16 @@ func (r *serviceLinkResource) Create(ctx context.Context, req resource.CreateReq
 			"database_provisioning_mode = \"custom\" needs custom_database_name.")
 		return
 	}
+	var aliases map[string]string
+	if known(plan.EnvAliases) {
+		resp.Diagnostics.Append(plan.EnvAliases.ElementsAs(ctx, &aliases, false)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
 	l, err := r.client.LinkService(ctx, sid, client.LinkServiceRequest{
 		ProjectID: pid, DatabaseProvisioningMode: strPtr(plan.DatabaseProvisioningMode), CustomDatabaseName: strPtr(plan.CustomDatabaseName),
+		EnvAliases: aliases,
 	})
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to link Temps service "+formatID(sid)+" to project "+formatID(pid), err, serviceLinkPermissions)

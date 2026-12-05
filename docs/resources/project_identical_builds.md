@@ -35,7 +35,7 @@ resource "temps_project_identical_builds" "web" {
 
 ### Optional
 
-- `scope` (String) What makes two builds identical: the build inputs, or the source commit. One of `fingerprint`, `source`.
+- `scope` (String) Which builds wait for each other: `source` (Temps' default) every build of the same repository and build path, whatever the commit or build-time values; `fingerprint` only builds with the same inputs. Reusing an image always needs the same inputs. One of `fingerprint`, `source`.
 
 ### Read-Only
 

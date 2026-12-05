@@ -13,7 +13,8 @@ var dnsPerms = []string{"dns_providers:read", "dns_providers:write"}
 
 // Temps also lists "manual", but its create request has no credentials for
 // it, so it cannot be created through the API.
-var dnsProviderTypes = []string{"azure", "bunny", "cloudflare", "digitalocean", "gcp", "namecheap", "pebble", "route53"}
+// "powerdns" needs a Temps server from 2026-11-28 on.
+var dnsProviderTypes = []string{"azure", "bunny", "cloudflare", "digitalocean", "gcp", "namecheap", "pebble", "powerdns", "route53"}
 
 var dnsProviderSpec = &gspec{
 	Name: "dns_provider",
@@ -25,7 +26,8 @@ var dnsProviderSpec = &gspec{
 		{Name: "provider_type", Kind: kString, Required: true, CreateOnly: true, OneOf: dnsProviderTypes, Desc: "DNS host."},
 		{Name: "credentials", Kind: kJSON, Required: true, Sensitive: true, Read: "-",
 			Desc: "Credentials for `provider_type`, for example `jsonencode({ api_token = var.cloudflare_token })` " +
-				"for Cloudflare. The `type` key is filled in from `provider_type`."},
+				"for Cloudflare, or `jsonencode({ api_url = \"http://pdns.internal:8081\", api_key = var.pdns_key, server_id = \"localhost\" })` " +
+				"for a PowerDNS Authoritative Server (Temps from 2026-11-28 on). The `type` key is filled in from `provider_type`."},
 		{Name: "description", Kind: kString, Clearable: true, Desc: "What the provider is for."},
 		{Name: "is_active", Kind: kBool, Optional: true, Desc: "Whether Temps uses the provider."},
 		{Name: "flat_hostnames_supported", Kind: kBool, Computed: true,

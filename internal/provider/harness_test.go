@@ -35,6 +35,7 @@ type harness struct {
 	prefix string
 	// IDs recorded by step checks for later out-of-band changes.
 	lastNotifiers []int64
+	lastRoutes    []int64
 	lastEdges     [][2]int64
 }
 

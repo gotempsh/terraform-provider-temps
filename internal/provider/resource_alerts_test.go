@@ -197,27 +197,50 @@ func routeSteps(h *harness) []resource.TestStep {
 			ConfigPlanChecks: expectAction(routeAddr, plancheck.ResourceActionUpdate),
 			Check:            resource.TestCheckResourceAttr(routeAddr, "min_severity", "critical"),
 		},
-		// The provider is deleted outside Terraform: Temps keeps the route
-		// with no providers, and the next apply recreates the provider and
-		// points the route at it again.
+		// Temps refuses to delete the last provider of a route, so both are
+		// deleted outside Terraform, and the next apply recreates them.
 		{
 			PreConfig: func() {
-				for _, p := range h.notifierIDs() {
-					if err := h.client.DeleteNotificationProvider(context.Background(), p); err != nil {
+				for _, rt := range h.routeIDs() {
+					if err := h.client.DeleteNotificationRoute(context.Background(), rt); err != nil {
 						h.t.Fatal(err)
 					}
 				}
+				h.deleteNotifiers()
 			},
 			Config:           routeConfig(h, "critical", "critical"),
-			ConfigPlanChecks: expectAction(routeAddr, plancheck.ResourceActionUpdate),
+			ConfigPlanChecks: expectAction(routeAddr, plancheck.ResourceActionCreate),
 			Check:            resource.TestCheckResourceAttr(routeAddr, "provider_ids.#", "1"),
 		},
 		{ResourceName: routeAddr, ImportState: true, ImportStateVerify: true},
 	}
 }
 
+// Released servers up to v0.1.0-beta.65 delete the last provider of a
+// route and keep the route with no providers; the next apply recreates the
+// provider and points the route at it again.
+func TestUnitNotificationRouteLostProvider(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.x.legacyRoutes = true
+	steps := routeSteps(h)
+	steps[2].PreConfig = h.deleteNotifiers
+	steps[2].ConfigPlanChecks = expectAction(routeAddr, plancheck.ResourceActionUpdate)
+	h.run(h.trackNotifiers(steps), h.routesDestroyed())
+}
+
+func (h *harness) deleteNotifiers() {
+	for _, p := range h.notifierIDs() {
+		if err := h.client.DeleteNotificationProvider(context.Background(), p); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
 // notifierIDs lists the notification providers the last applied step created.
 func (h *harness) notifierIDs() []int64 { return h.lastNotifiers }
+
+// routeIDs lists the notification routes the last applied step created.
+func (h *harness) routeIDs() []int64 { return h.lastRoutes }
 
 func (h *harness) routesDestroyed() resource.TestCheckFunc {
 	return h.destroyed("temps_notification_route", func(rs *terraform.ResourceState) error {
@@ -247,6 +270,9 @@ func (h *harness) trackNotifiers(steps []resource.TestStep) []resource.TestStep 
 		steps[i].Check = func(s *terraform.State) error {
 			if id, err := stateInt64(s, "temps_notification_provider.pager", "id"); err == nil {
 				h.lastNotifiers = []int64{id}
+			}
+			if id, err := stateInt64(s, routeAddr, "id"); err == nil {
+				h.lastRoutes = []int64{id}
 			}
 			if check != nil {
 				return check(s)

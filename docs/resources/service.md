@@ -31,6 +31,11 @@ resource "temps_service" "db" {
     max_connections = "100"
   }
 
+  # Extra container environment variables; Temps refuses the ones it manages.
+  env = {
+    TZ = "Europe/Madrid"
+  }
+
   # Refuse terraform destroy until this is set to false.
   deletion_protection = true
 
@@ -69,6 +74,7 @@ resource "temps_service" "db" {
 
 - `deletion_protection` (Boolean) Refuse to destroy the service while `true` (default).
 - `docker_image` (String) Docker image the service runs. Changing it upgrades the service in place.
+- `env` (Map of String, Sensitive) Extra environment variables for the service's container, to tune the upstream image (for example `TZ` on a database or RustFS's `RUSTFS_OBS_*` settings). Temps refuses the names it manages itself (credentials, listen addresses, data paths, `POSTGRES_*`, `TEMPS_*`, proxy and loader settings) and says why. Changing it recreates the container, keeping its data. Values of secret-like names (`*_TOKEN`, `*_PASSWORD`, `*_KEY`, URLs) are masked by Temps and taken as unchanged on refresh. Left out, Terraform does not manage the overrides; removing the argument after setting it removes them. Supported on PostgreSQL (standalone), Redis/KV, MariaDB, MongoDB, RustFS and Garage, with a Temps server from 2026-11-30 on.
 - `health_check` (Attributes) The service's own Docker healthcheck overrides. Left out, Terraform does not manage them and keeps whatever the service has. Once set, every value you leave out inherits the instance default (or the engine's built-in value); `health_check = {}` clears them all. Docker cannot change a running container's healthcheck, so a change applies when the container is next recreated, or right away with `apply_immediately`. Only standalone services whose engine has a Docker healthcheck (not S3-compatible stores, clusters or services on worker nodes) take overrides; Temps refuses them otherwise. Read back from `GET /external-services/{id}/healthcheck`. (see [below for nested schema](#nestedatt--health_check))
 - `log_ingestion` (Attributes) The service's own container log ingestion budget. Left out, Terraform keeps the service's current budget. Once set, a value you leave out uses the platform budget (Settings > Monitoring); `log_ingestion = {}` returns both to it. Running containers pick a change up within a minute; nothing restarts. Read back from `GET /external-services/{id}/log-ingestion`. (see [below for nested schema](#nestedatt--log_ingestion))
 - `node_id` (Number) Node to run the service on; the control plane when unset. Changing it replaces the service.

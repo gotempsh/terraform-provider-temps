@@ -7,6 +7,11 @@ resource "temps_service" "db" {
     max_connections = "100"
   }
 
+  # Extra container environment variables; Temps refuses the ones it manages.
+  env = {
+    TZ = "Europe/Madrid"
+  }
+
   # Refuse terraform destroy until this is set to false.
   deletion_protection = true
 

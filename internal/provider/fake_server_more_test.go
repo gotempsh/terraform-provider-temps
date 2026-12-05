@@ -45,6 +45,10 @@ type moreFake struct {
 	// 2026-11-25 on), "array" the whole list (released servers up to
 	// v0.1.0-beta.63), anything else that JSON object.
 	funnelList string
+	// funnelPageHook runs before the funnel list answers a page request.
+	funnelPageHook func(page int)
+
+	sync *syncState // endpoints added from 2026-11-27 on
 
 	requests []string // "METHOD path[?query]"
 	bodies   map[string]map[string]any

@@ -425,3 +425,83 @@ resource "temps_backup_schedule" "nightly" {
 		ExpectError: regexp.MustCompile(`(?s)Expected 6 or 7.*"0 3 \* \* \*" becomes\s+"0 0 3 \* \* \*"`),
 	}}, nil)
 }
+
+func controlPlaneScheduleConfig(h *harness, serviceIDs string, controlPlane bool) string {
+	return h.config(h.s3Variables()+`
+resource "temps_backup_destination" "a" {
+  name             = "%[1]s-cp"
+  bucket_name      = local.s3_bucket
+  bucket_path      = "%[1]s/cp"
+  endpoint         = local.s3_endpoint
+  force_path_style = true
+  access_key_id    = local.s3_key_id
+  secret_key       = local.s3_secret
+  force_destroy    = true
+}
+
+resource "temps_service" "db" {
+  name                = "%[1]s-cpdb"
+  service_type        = "postgres"
+  parameters          = { database = "app", username = "app" }
+  deletion_protection = false
+}
+
+resource "temps_backup_schedule" "nightly" {
+  name                  = "%[1]s-cp"
+  schedule_expression   = "0 0 3 * * *"
+  retention_period      = 7
+  s3_source_id          = temps_backup_destination.a.id
+  service_ids           = %[2]s
+  include_control_plane = %[3]t
+}`, h.prefix, serviceIDs, controlPlane)
+}
+
+// A schedule may back up only the control plane: its databases can all be
+// dropped in place, and a schedule backing up nothing is refused at plan.
+func controlPlaneScheduleSteps(h *harness) []resource.TestStep {
+	var id string
+	return []resource.TestStep{
+		{
+			Config:           controlPlaneScheduleConfig(h, "[temps_service.db.id]", true),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check:            resource.ComposeAggregateTestCheckFunc(sameID(scheduleAddr, &id), resource.TestCheckResourceAttr(scheduleAddr, "service_ids.#", "1")),
+		},
+		{
+			Config:           controlPlaneScheduleConfig(h, "[]", true),
+			ConfigPlanChecks: expectAction(scheduleAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				sameID(scheduleAddr, &id),
+				resource.TestCheckResourceAttr(scheduleAddr, "service_ids.#", "0"),
+				resource.TestCheckResourceAttr(scheduleAddr, "include_control_plane", "true"),
+				resource.TestCheckResourceAttr(scheduleAddr, "target_all_services", "false"),
+			),
+		},
+		{ResourceName: scheduleAddr, ImportState: true, ImportStateVerify: true},
+		{
+			Config:      controlPlaneScheduleConfig(h, "[]", false),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`Schedule backs up nothing`),
+		},
+		{Config: controlPlaneScheduleConfig(h, "[]", true), PlanOnly: true},
+	}
+}
+
+func TestUnitBackupScheduleControlPlaneOnly(t *testing.T) {
+	h := unitHarness(t)
+	h.run(controlPlaneScheduleSteps(h), h.scheduleDestroyed())
+}
+
+func TestAccBackupScheduleControlPlaneOnly(t *testing.T) {
+	h := accHarness(t)
+	h.run(controlPlaneScheduleSteps(h), h.scheduleDestroyed())
+}
+
+// Created control-plane-only from the start.
+func TestUnitBackupScheduleCreatedControlPlaneOnly(t *testing.T) {
+	h := unitHarness(t)
+	h.run([]resource.TestStep{{
+		Config:           controlPlaneScheduleConfig(h, "[]", true),
+		ConfigPlanChecks: emptyPlanAfterApply(),
+		Check:            resource.TestCheckResourceAttr(scheduleAddr, "service_ids.#", "0"),
+	}}, h.scheduleDestroyed())
+}

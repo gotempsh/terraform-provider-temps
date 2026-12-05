@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -30,8 +29,9 @@ import (
 var backupSchedulePermissions = []string{"backups:create", "backups:read", "backups:write", "backups:delete"}
 
 var (
-	_ resource.Resource                = &backupScheduleResource{}
-	_ resource.ResourceWithImportState = &backupScheduleResource{}
+	_ resource.Resource                   = &backupScheduleResource{}
+	_ resource.ResourceWithImportState    = &backupScheduleResource{}
+	_ resource.ResourceWithValidateConfig = &backupScheduleResource{}
 )
 
 type backupScheduleResource struct{ resourceBase }
@@ -114,9 +114,9 @@ func (r *backupScheduleResource) Schema(_ context.Context, _ resource.SchemaRequ
 			},
 			"service_ids": schema.SetAttribute{
 				Optional: true, Computed: true, ElementType: types.Int64Type,
-				MarkdownDescription: "IDs of the services to back up. Conflicts with `target_all_services = true`.",
-				PlanModifiers:       []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
-				Validators:          []validator.Set{setvalidator.SizeAtLeast(1)},
+				MarkdownDescription: "IDs of the services to back up. Conflicts with `target_all_services = true`. " +
+					"Set it to `[]` with `include_control_plane = true` to back up only the control plane.",
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
 			},
 			"target_all_services": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -140,6 +140,27 @@ func (r *backupScheduleResource) Schema(_ context.Context, _ resource.SchemaRequ
 				Validators: []validator.Int64{int64validator.AtLeast(1)},
 			},
 		},
+	}
+}
+
+// ValidateConfig refuses a schedule that would back up nothing: no
+// services, not every service and not the control plane. Temps refuses it
+// too, but only at apply time.
+func (r *backupScheduleResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var cfg backupScheduleModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A left-out service_ids keeps the services the schedule has, so only an
+	// explicit empty set can leave it without any.
+	if !known(cfg.ServiceIDs) || len(cfg.ServiceIDs.Elements()) > 0 {
+		return
+	}
+	off := func(b types.Bool) bool { return b.IsNull() || (known(b) && !b.ValueBool()) }
+	if off(cfg.TargetAllServices) && off(cfg.IncludeControlPlane) {
+		resp.Diagnostics.AddAttributeError(path.Root("service_ids"), "Schedule backs up nothing",
+			"With no service_ids, set include_control_plane = true to back up only the control plane, or target_all_services = true.")
 	}
 }
 

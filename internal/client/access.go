@@ -182,12 +182,23 @@ func (c *Client) GetProjectAccess(ctx context.Context, projectID, teamID int64) 
 	return nil, notFoundError(idPath("/projects/%d/access", projectID), fmt.Sprintf("project %d has no access grant for team %d", projectID, teamID))
 }
 
-// GrantProjectAccess grants a team a role on a project. The API upserts: a
-// second grant for the same team replaces the role.
+// GrantProjectAccess grants a team a role on a project. Temps from
+// 2026-11-28 on refuses a second grant for the same team with a 409; earlier
+// releases upsert, replacing the role.
 func (c *Client) GrantProjectAccess(ctx context.Context, projectID, teamID int64, role string) (*ProjectAccess, error) {
 	var a ProjectAccess
 	body := map[string]any{"team_id": teamID, "role": role}
 	return &a, c.do(ctx, http.MethodPost, idPath("/projects/%d/access", projectID), nil, body, &a)
+}
+
+// UpdateProjectAccessRole changes the role of an existing grant, with
+// PATCH /projects/{id}/access/{team_id} (Temps from 2026-11-28 on). Older
+// servers have no such route: IsUnsupported reports it, and a second
+// GrantProjectAccess changes the role there instead.
+func (c *Client) UpdateProjectAccessRole(ctx context.Context, projectID, teamID int64, role string) (*ProjectAccess, error) {
+	var a ProjectAccess
+	body := map[string]any{"role": role}
+	return &a, c.do(ctx, http.MethodPatch, idPath("/projects/%d/access/%d", projectID, teamID), nil, body, &a)
 }
 
 // RevokeProjectAccess removes a team's grant on a project.
