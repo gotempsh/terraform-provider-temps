@@ -203,7 +203,59 @@ func TestUnitLogSavedSearch(t *testing.T) {
 			ConfigPlanChecks: emptyPlanAfterApply(),
 			Check:            sameID(searchAddr, &id),
 		},
+		{
+			// Those explicit defaults are still compared: changing them
+			// outside Terraform shows up as drift and is put back.
+			PreConfig: func() {
+				f.with(func() {
+					for _, s := range f.sync.searches {
+						s["query"].(map[string]any)["source"] = "application"
+					}
+				})
+			},
+			Config:             searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		},
+		{
+			Config:           searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			ConfigPlanChecks: expectAction(searchAddr, plancheck.ResourceActionUpdate),
+			Check:            searchSource(f, "collected"),
+		},
+		{
+			PreConfig: func() {
+				f.with(func() {
+					for _, s := range f.sync.searches {
+						s["query"].(map[string]any)["envs"] = []any{"production"}
+					}
+				})
+			},
+			Config:             searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		},
+		{
+			Config:           searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`),
+			ConfigPlanChecks: expectAction(searchAddr, plancheck.ResourceActionUpdate),
+		},
+		{Config: searchConfig(f, `query = jsonencode({ source = "collected", levels = ["ERROR"], envs = [] })`), PlanOnly: true},
 	}, emptyCheck("saved searches", func() (n int) { f.with(func() { n = len(f.sync.searches) }); return }))
+}
+
+// searchSource checks the source filter Temps stores for the only search.
+func searchSource(f *moreFake, want string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		var got any
+		f.with(func() {
+			for _, s := range f.sync.searches {
+				got = s["query"].(map[string]any)["source"]
+			}
+		})
+		if got != want {
+			return fmt.Errorf("stored source is %v, want %s", got, want)
+		}
+		return nil
+	}
 }
 
 // --------------------------------------------------------- egress recording

@@ -12,8 +12,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -950,14 +952,30 @@ func jsonSubset(configured, server string) bool {
 }
 
 // jsonSubsetCanon is jsonSubset after canon (when set) has rewritten the
-// configured document, if it is an object.
+// configured document, if it is an object. A key canon drops from the
+// configured document (a value meaning "not set") still has to be unset on
+// the server: absent, or a value canon drops from the server's document too.
 func jsonSubsetCanon(configured, server string, canon func(map[string]any)) bool {
 	var a, b any
 	if json.Unmarshal([]byte(configured), &a) != nil || json.Unmarshal([]byte(server), &b) != nil {
 		return false
 	}
-	if m, ok := a.(map[string]any); ok && canon != nil {
-		canon(m)
+	if am, ok := a.(map[string]any); ok && canon != nil {
+		keys := slices.Collect(maps.Keys(am))
+		canon(am)
+		var setOnServer map[string]any
+		if bm, ok := b.(map[string]any); ok {
+			setOnServer = maps.Clone(bm)
+			canon(setOnServer)
+		}
+		for _, k := range keys {
+			if _, kept := am[k]; kept {
+				continue
+			}
+			if _, set := setOnServer[k]; set {
+				return false
+			}
+		}
 	}
 	return subsetOf(a, b)
 }
