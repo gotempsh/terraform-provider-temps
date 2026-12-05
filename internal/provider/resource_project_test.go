@@ -118,6 +118,7 @@ func TestUnitProjectRemovedOutsideTerraform(t *testing.T) {
 resource "temps_project" "web" {
   name        = "web"
   source_type = "docker_image"
+  preset      = "dockerfile"
 }`)
 	h.run([]resource.TestStep{
 		{Config: cfg},
@@ -145,6 +146,7 @@ func TestUnitProjectProblemDetails(t *testing.T) {
 resource "temps_project" "web" {
   name        = "web"
   source_type = "docker_image"
+  preset      = "dockerfile"
 }`),
 		ExpectError: regexp.MustCompile(`(?s)Unable to create Temps project.*HTTP 409 Conflict: project name web is\s+already in use`),
 	}}, nil)
@@ -159,6 +161,7 @@ func TestUnitProjectForbiddenNamesPermission(t *testing.T) {
 resource "temps_project" "web" {
   name        = "web"
   source_type = "docker_image"
+  preset      = "dockerfile"
 }`),
 		ExpectError: regexp.MustCompile(`(?s)missing the\s+"projects:create"\s+permission.*needs these permissions`),
 	}}, nil)
@@ -169,7 +172,8 @@ func TestUnitProjectGitNeedsRepository(t *testing.T) {
 	h.run([]resource.TestStep{{
 		Config: h.config(`
 resource "temps_project" "web" {
-  name = "web"
+  name   = "web"
+  preset = "nixpacks"
 }`),
 		ExpectError: regexp.MustCompile(`Missing Repository Information`),
 	}}, nil)
@@ -184,7 +188,7 @@ resource "temps_project" "web" {
   source_type   = "docker_image"
   build_command = "make"
 }`),
-		ExpectError: regexp.MustCompile(`preset is required with build settings`),
+		ExpectError: regexp.MustCompile(`Missing preset`),
 	}}, nil)
 }
 
@@ -245,5 +249,20 @@ resource "temps_project" "web" {
   build_command = "make"
 }`),
 		ExpectError: regexp.MustCompile(`(?s)Setting not used by preset dockerfile.*only\s+` + "`dockerfile_path`"),
+	}}, nil)
+}
+
+// Temps refuses to create a project without a preset; the plan says so
+// before anything is created.
+func TestUnitProjectNeedsPreset(t *testing.T) {
+	h := unitHarness(t)
+	h.run([]resource.TestStep{{
+		Config: h.config(`
+resource "temps_project" "web" {
+  name        = "web"
+  source_type = "docker_image"
+}`),
+		PlanOnly:    true,
+		ExpectError: regexp.MustCompile(`Missing preset`),
 	}}, nil)
 }

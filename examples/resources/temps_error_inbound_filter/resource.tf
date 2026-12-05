@@ -1,5 +1,7 @@
 resource "temps_project" "web" {
-  name = "web"
+  name        = "web"
+  source_type = "docker_image"
+  preset      = "dockerfile"
 }
 
 # Drop events reported from local development machines.

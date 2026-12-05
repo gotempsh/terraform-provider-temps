@@ -85,6 +85,7 @@ func TestUnitEnvironmentDataSourceUnknownName(t *testing.T) {
 resource "temps_project" "parent" {
   name        = "web"
   source_type = "docker_image"
+  preset      = "dockerfile"
 }
 
 data "temps_environment" "missing" {

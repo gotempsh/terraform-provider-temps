@@ -229,6 +229,10 @@ func (f *fakeTemps) routes() http.Handler {
 				return
 			}
 		}
+		if req.Preset == nil || *req.Preset == "" {
+			problem(w, 400, "Invalid Input", "Invalid preset: Unknown preset: ")
+			return
+		}
 		slug := strings.ToLower(req.Name)
 		if req.ExpectedSlug != nil {
 			slug = *req.ExpectedSlug

@@ -30,7 +30,23 @@ var (
 	_ resource.Resource                   = &projectResource{}
 	_ resource.ResourceWithImportState    = &projectResource{}
 	_ resource.ResourceWithValidateConfig = &projectResource{}
+	_ resource.ResourceWithModifyPlan     = &projectResource{}
 )
+
+// ModifyPlan refuses to create a project without a preset: Temps answers
+// "Invalid preset: Unknown preset: " to one, after the plan was accepted.
+func (r *projectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var preset types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("preset"), &preset)...)
+	if preset.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("preset"), "Missing preset",
+			"Temps needs a preset to create a project: set preset, for example to \"dockerfile\" for a project that builds "+
+				"from its Dockerfile or deploys a prebuilt image, or \"nixpacks\" to detect the build.")
+	}
+}
 
 // presetBuildSettings lists, for each preset Temps knows, which build
 // settings its configuration has. Temps drops the others when it saves the
@@ -181,7 +197,7 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"preset": schema.StringAttribute{
 				Optional: true, Computed: true, PlanModifiers: keep,
-				MarkdownDescription: "Build preset, for example `dockerfile`, `nixpacks`, `vite` or `nextjs`. Changes in place; Temps derives `project_type` from it. " +
+				MarkdownDescription: "Build preset, for example `dockerfile`, `nixpacks`, `vite` or `nextjs`. Required to create a project; an imported project reads it from Temps. Changes in place; Temps derives `project_type` from it. " +
 					"Each preset uses only some of the build settings below; setting one the preset does not use is an error.",
 			},
 			"build_command":   schema.StringAttribute{Optional: true, MarkdownDescription: "Build command override (presets that build with a package manager)."},
