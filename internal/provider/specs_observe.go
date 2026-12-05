@@ -310,8 +310,8 @@ var logSavedSearchSpec = &gspec{
 		{Name: "name", Kind: kString, Required: true, Desc: "Name of the search, unique within the project."},
 		{Name: "description", Kind: kString, Clearable: true, ClearWith: "", Desc: "What the search is for."},
 		{Name: "query", Kind: kJSON, Optional: true, Default: "{}", Subset: true,
-			Desc: "The filters: `jsonencode({ levels = [\"error\"], text = \"timeout\", envs = [\"production\"], attrs = " +
-				"[\"http.status_code>499\"] })`. Also `source` (`collected`, `application` or `service`), `services`, " +
+			Desc: "The filters: `jsonencode({ levels = [\"ERROR\"], text = \"timeout\", envs = [\"production\"], attrs = " +
+				"[\"http.status_code>499\"] })`, with levels among `TRACE`, `DEBUG`, `INFO`, `WARN` and `ERROR`. Also `source` (`collected`, `application` or `service`), `services`, " +
 				"`external_service_ids`, `container_ids`, `node_ids` and `deploy_id`. Empty matches every log line of the " +
 				"project. Filters left out are cleared; ones added outside Terraform are not detected."},
 		{Name: "time_range", Kind: kString, Optional: true, Default: "1h", OneOf: []string{"15m", "1h", "6h", "24h", "7d", "30d"},

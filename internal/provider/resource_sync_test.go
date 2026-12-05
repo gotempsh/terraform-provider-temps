@@ -152,7 +152,7 @@ func TestUnitLogSavedSearch(t *testing.T) {
 		},
 		{
 			Config: searchConfig(f, `description = "5xx and errors"
-  query       = jsonencode({ levels = ["error"], text = "timeout", attrs = ["http.status_code>499"] })
+  query       = jsonencode({ levels = ["ERROR"], text = "timeout", attrs = ["http.status_code>499"] })
   time_range  = "24h"
   pinned      = true`),
 			ConfigPlanChecks: expectAction(searchAddr, plancheck.ResourceActionUpdate),
@@ -165,7 +165,7 @@ func TestUnitLogSavedSearch(t *testing.T) {
 		{ResourceName: searchAddr, ImportState: true, ImportStateVerify: true},
 		{
 			// Dropping a filter and the description clears them.
-			Config:           searchConfig(f, `query = jsonencode({ levels = ["error"] })`),
+			Config:           searchConfig(f, `query = jsonencode({ levels = ["ERROR"] })`),
 			ConfigPlanChecks: expectAction(searchAddr, plancheck.ResourceActionUpdate),
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckNoResourceAttr(searchAddr, "description"),
@@ -176,7 +176,7 @@ func TestUnitLogSavedSearch(t *testing.T) {
 							q = s["query"].(map[string]any)
 						}
 					})
-					if q["text"] != nil || len(q["attrs"].([]any)) != 0 || fmt.Sprint(q["levels"]) != "[error]" {
+					if q["text"] != nil || len(q["attrs"].([]any)) != 0 || fmt.Sprint(q["levels"]) != "[ERROR]" {
 						return fmt.Errorf("stored query is %v", q)
 					}
 					return nil
@@ -188,7 +188,7 @@ func TestUnitLogSavedSearch(t *testing.T) {
 			PlanOnly:    true,
 			ExpectError: regexp.MustCompile(`value must be one of`),
 		},
-		{Config: searchConfig(f, `query = jsonencode({ levels = ["error"] })`), PlanOnly: true},
+		{Config: searchConfig(f, `query = jsonencode({ levels = ["ERROR"] })`), PlanOnly: true},
 	}, emptyCheck("saved searches", func() (n int) { f.with(func() { n = len(f.sync.searches) }); return }))
 }
 

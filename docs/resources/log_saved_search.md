@@ -24,7 +24,7 @@ resource "temps_log_saved_search" "server_errors" {
   name        = "Server errors"
   description = "Errors and 5xx answers in production"
   query = jsonencode({
-    levels = ["error"]
+    levels = ["ERROR"]
     envs   = ["production"]
     attrs  = ["http.status_code>499"]
   })
@@ -34,13 +34,14 @@ resource "temps_log_saved_search" "server_errors" {
 
 # Alert when the search matches more than 50 lines in five minutes.
 resource "temps_otel_alert_rule" "server_errors" {
-  project_id       = temps_project.web.id
-  name             = "Too many server errors"
-  source           = jsonencode({ kind = "logs", saved_search_id = temps_log_saved_search.server_errors.saved_search_id })
-  aggregation      = "count"
-  detection_config = jsonencode({ kind = "static", comparator = "gt", threshold = 50 })
-  window_secs      = 300
-  severity         = "critical"
+  project_id        = temps_project.web.id
+  name              = "Too many server errors"
+  source            = jsonencode({ kind = "logs", saved_search_id = temps_log_saved_search.server_errors.saved_search_id })
+  aggregation       = "count"
+  detection_config  = jsonencode({ kind = "static", comparator = "gt", threshold = 50 })
+  window_secs       = 300
+  for_duration_secs = 60
+  severity          = "critical"
 }
 ```
 
@@ -56,7 +57,7 @@ resource "temps_otel_alert_rule" "server_errors" {
 
 - `description` (String) What the search is for.
 - `pinned` (Boolean) Sort the search first in the console.
-- `query` (String) The filters: `jsonencode({ levels = ["error"], text = "timeout", envs = ["production"], attrs = ["http.status_code>499"] })`. Also `source` (`collected`, `application` or `service`), `services`, `external_service_ids`, `container_ids`, `node_ids` and `deploy_id`. Empty matches every log line of the project. Filters left out are cleared; ones added outside Terraform are not detected. A JSON document; use `jsonencode(...)`.
+- `query` (String) The filters: `jsonencode({ levels = ["ERROR"], text = "timeout", envs = ["production"], attrs = ["http.status_code>499"] })`, with levels among `TRACE`, `DEBUG`, `INFO`, `WARN` and `ERROR`. Also `source` (`collected`, `application` or `service`), `services`, `external_service_ids`, `container_ids`, `node_ids` and `deploy_id`. Empty matches every log line of the project. Filters left out are cleared; ones added outside Terraform are not detected. A JSON document; use `jsonencode(...)`.
 - `time_range` (String) Window the console opens the search with. One of `15m`, `1h`, `6h`, `24h`, `7d`, `30d`.
 
 ### Read-Only

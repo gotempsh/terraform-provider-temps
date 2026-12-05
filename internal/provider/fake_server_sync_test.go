@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -212,6 +213,28 @@ func (f *moreFake) logSearchRoutes(h moreHandler, st *syncState) {
 		}
 		return false
 	}
+	// Like Temps, refuse unknown filters and levels not written as Temps
+	// names them (upper case).
+	validQuery := func(w http.ResponseWriter, q map[string]any) bool {
+		for k, v := range q {
+			if !slices.Contains(savedSearchQueryKeys, k) {
+				problem(w, http.StatusUnprocessableEntity, "Invalid Request", fmt.Sprintf("query: unknown field `%s`", k))
+				return false
+			}
+			if k != "levels" {
+				continue
+			}
+			levels, _ := v.([]any)
+			for i, l := range levels {
+				if !slices.Contains([]any{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}, l) {
+					problem(w, http.StatusUnprocessableEntity, "Invalid Request",
+						fmt.Sprintf("query.levels[%d]: unknown variant `%v`, expected one of `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`", i, l))
+					return false
+				}
+			}
+		}
+		return true
+	}
 	search := func(w http.ResponseWriter, r *http.Request) map[string]any {
 		s, ok := st.searches[pathID(r, "id")]
 		if !ok || fmt.Sprint(s["project_id"]) != r.PathValue("pid") {
@@ -237,6 +260,9 @@ func (f *moreFake) logSearchRoutes(h moreHandler, st *syncState) {
 			return
 		}
 		q, _ := b["query"].(map[string]any)
+		if !validQuery(w, q) {
+			return
+		}
 		pinned, _ := b["pinned"].(bool)
 		s := map[string]any{"id": f.next(), "project_id": pid, "name": b["name"], "description": b["description"],
 			"query": fullQuery(q), "time_range": tr, "pinned": pinned, "alert_count": 0,
@@ -252,6 +278,9 @@ func (f *moreFake) logSearchRoutes(h moreHandler, st *syncState) {
 	h("PATCH /api/projects/{pid}/logs/saved-searches/{id}", func(w http.ResponseWriter, r *http.Request, b map[string]any) {
 		s := search(w, r)
 		if s == nil {
+			return
+		}
+		if q, ok := b["query"].(map[string]any); ok && !validQuery(w, q) {
 			return
 		}
 		if v, ok := b["name"]; ok && v != nil {
