@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"testing"
 
@@ -21,6 +22,7 @@ const (
 	groupVarAddr    = "temps_project_group_variable.region"
 	groupSecretAddr = "temps_project_group_variable.token"
 	groupDataAddr   = "data.temps_project_group.web"
+	groupValueAddr  = "data.temps_project_group_variable_value.region"
 )
 
 func projectGroupConfig(h *harness, slug, description, region string) string {
@@ -53,6 +55,12 @@ resource "temps_project_group_variable" "token" {
 data "temps_project_group" "web" {
   slug       = temps_project_group.web.slug
   depends_on = [temps_project_group_membership.web]
+}
+
+data "temps_project_group_variable_value" "region" {
+  group_id   = temps_project_group.web.id
+  key        = temps_project_group_variable.region.key
+  depends_on = [temps_project_group_variable.region, temps_project_group_membership.web]
 }`, slug, description, region)
 }
 
@@ -69,6 +77,8 @@ func projectGroupSteps(h *harness) []resource.TestStep {
 				resource.TestCheckResourceAttr(groupDataAddr, "name", "Web apps"),
 				resource.TestCheckResourceAttr(groupDataAddr, "project_ids.#", "1"),
 				resource.TestCheckResourceAttrPair(groupDataAddr, "id", groupAddr, "id"),
+				resource.TestCheckResourceAttr(groupValueAddr, "value", "eu"),
+				resource.TestCheckResourceAttrPair(groupValueAddr, "id", groupVarAddr, "id"),
 			),
 		},
 		{ResourceName: groupAddr, ImportState: true, ImportStateVerify: true},
@@ -90,6 +100,7 @@ func projectGroupSteps(h *harness) []resource.TestStep {
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckNoResourceAttr(groupAddr, "description"),
 				resource.TestCheckResourceAttr(groupVarAddr, "value", "us"),
+				resource.TestCheckResourceAttr(groupValueAddr, "value", "us"),
 			),
 		},
 	}
@@ -149,4 +160,31 @@ func TestUnitProjectGroupDataSourceNeedsOneSelector(t *testing.T) {
 		Config:      h.config(`data "temps_project_group" "x" {}`),
 		ExpectError: regexp.MustCompile(`(?i)exactly one|invalid attribute combination`),
 	}}, nil)
+}
+
+// A secret's value is never returned, a missing variable is named, and a
+// server without the reveal endpoint says what it needs.
+func TestUnitProjectGroupVariableValueErrors(t *testing.T) {
+	h := unitHarness(t)
+	value := func(key, env string) string {
+		return projectGroupConfig(h, h.name("web"), "", "eu") + fmt.Sprintf(`
+
+data "temps_project_group_variable_value" "other" {
+  group_id         = temps_project_group.web.id
+  key              = %q
+  environment_slug = %s
+  depends_on       = [temps_project_group_variable.token]
+}`, key, env)
+	}
+	h.run([]resource.TestStep{
+		{Config: value("SHARED_TOKEN", "null"), ExpectError: regexp.MustCompile(`SHARED_TOKEN of project group \d+ \(every environment\) is\s+secret`)},
+		{Config: value("REGION", `"production"`), ExpectError: regexp.MustCompile(`has no variable REGION for environment\s+production`)},
+	}, h.projectGroupsDestroyed())
+
+	h = unitHarness(t)
+	h.fake.x.legacyReveal = true
+	h.run([]resource.TestStep{{
+		Config:      projectGroupConfig(h, h.name("web"), "", "eu"),
+		ExpectError: regexp.MustCompile(`(?s)needs a Temps server from\s+2026-11-28`),
+	}}, h.projectGroupsDestroyed())
 }

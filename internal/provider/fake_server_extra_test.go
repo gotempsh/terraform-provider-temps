@@ -44,6 +44,9 @@ type fakeExtra struct {
 	// legacyFlags ignores ?purge=true like releases before 2026-11-28,
 	// which only archive.
 	legacyFlags bool
+	// legacyReveal has no group variable reveal endpoint, like releases
+	// before 2026-11-28.
+	legacyReveal bool
 }
 
 type fakeGroupVar struct {
@@ -838,6 +841,21 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		}
 		return nil
 	}
+	h("GET /api/project-groups/{gid}/env-vars/{vid}/value", func(w http.ResponseWriter, r *http.Request) {
+		if x.legacyReveal { // no such route
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		v := groupVar(w, r)
+		if v == nil {
+			return
+		}
+		if v.v.IsSecret {
+			problem(w, 403, "Forbidden", "Variable "+r.PathValue("vid")+" is secret; its value is write-only")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"value": v.value})
+	})
 	h("PATCH /api/project-groups/{gid}/env-vars/{vid}", func(w http.ResponseWriter, r *http.Request) {
 		v := groupVar(w, r)
 		if v == nil {
