@@ -37,6 +37,10 @@ type fakeExtra struct {
 	// second grant is a 409 and PATCH changes the role, as in Temps from
 	// 2026-11-28 on.
 	legacyAccess bool
+	// legacyRoutes deletes a notification provider that is the last one of
+	// a route, as released servers up to v0.1.0-beta.65 do. By default that
+	// is a 409, as in Temps from 2026-11-28 on.
+	legacyRoutes bool
 }
 
 type fakeGroupVar struct {
@@ -896,8 +900,15 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 	})
 	h("DELETE /api/notification-providers/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if n := notifier(w, r); n != nil {
+			for _, rt := range f.al.routes {
+				if !x.legacyRoutes && len(rt.ProviderIDs) == 1 && rt.ProviderIDs[0] == n.p.ID {
+					problem(w, http.StatusConflict, "Notification Provider In Use", fmt.Sprintf(
+						"Notification provider %d is the only provider of route(s) %d '%s'", n.p.ID, rt.ID, rt.Name))
+					return
+				}
+			}
 			delete(x.notifiers, n.p.ID)
-			// Like Temps: routes lose the provider, even their last one.
+			// Routes lose the provider; released servers also their last one.
 			for _, rt := range f.al.routes {
 				rt.ProviderIDs = slices.DeleteFunc(rt.ProviderIDs, func(id int64) bool { return id == n.p.ID })
 			}
