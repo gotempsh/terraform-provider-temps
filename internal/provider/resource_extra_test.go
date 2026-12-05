@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -686,6 +687,28 @@ func TestUnitTeam(t *testing.T) {
 func TestAccTeam(t *testing.T) {
 	h := accHarness(t)
 	h.run(teamSteps(h), h.teamsDestroyed())
+}
+
+// Released servers up to v0.1.0-beta.65 have no PATCH of a grant: the role
+// changes through their upserting POST instead.
+func TestUnitTeamLegacyAccessServer(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.x.legacyAccess = true
+	h.run(teamSteps(h), h.teamsDestroyed())
+	var patches, posts int
+	h.fake.with(func() {
+		for _, r := range h.fake.requests {
+			switch {
+			case strings.HasPrefix(r, "PATCH /api/projects/") && strings.Contains(r, "/access/"):
+				patches++
+			case strings.HasPrefix(r, "POST /api/projects/") && strings.HasSuffix(r, "/access"):
+				posts++
+			}
+		}
+	})
+	if patches == 0 || posts < 3 {
+		t.Fatalf("got %d PATCH and %d POST access requests, want the PATCH tried and the role changed by POST", patches, posts)
+	}
 }
 
 func TestUnitProjectAccessRefusesExistingGrant(t *testing.T) {

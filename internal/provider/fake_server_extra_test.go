@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,11 @@ type fakeExtra struct {
 	notifiers     map[int64]*fakeNotifier
 	// callerIP is the address IP access lockout checks compare against.
 	callerIP string
+	// legacyAccess answers like released servers up to v0.1.0-beta.65: a
+	// second grant upserts and there is no PATCH of a grant. By default a
+	// second grant is a 409 and PATCH changes the role, as in Temps from
+	// 2026-11-28 on.
+	legacyAccess bool
 }
 
 type fakeGroupVar struct {
@@ -587,12 +593,34 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		}
 		k := fmt.Sprintf("%d/%d", pid, req.TeamID)
 		a, ok := x.access[k]
-		if !ok { // upsert, like Temps
+		if ok && !x.legacyAccess {
+			problem(w, http.StatusConflict, "Access Grant Exists",
+				"Team "+strconv.FormatInt(req.TeamID, 10)+" already has access to project "+r.PathValue("pid")+"; change its role with PATCH")
+			return
+		}
+		if !ok { // released servers upsert
 			a = &client.ProjectAccess{ID: f.nextID(), ProjectID: pid, TeamID: req.TeamID}
 			x.access[k] = a
 		}
 		a.Role = req.Role
 		writeJSON(w, 201, a)
+	})
+	h("PATCH /api/projects/{pid}/access/{team}", func(w http.ResponseWriter, r *http.Request) {
+		if x.legacyAccess { // no such route: a bare 405
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		a, ok := x.access[fmt.Sprintf("%d/%d", pathID(r, "pid"), pathID(r, "team"))]
+		if !ok {
+			problem(w, 404, "Resource Not Found", "Project "+r.PathValue("pid")+" has no access grant for team "+r.PathValue("team"))
+			return
+		}
+		var req struct {
+			Role string `json:"role"`
+		}
+		_ = decode(r, &req)
+		a.Role = req.Role
+		writeJSON(w, 200, a)
 	})
 	h("DELETE /api/projects/{pid}/access/{team}", func(w http.ResponseWriter, r *http.Request) {
 		k := fmt.Sprintf("%d/%d", pathID(r, "pid"), pathID(r, "team"))
