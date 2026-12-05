@@ -40,9 +40,11 @@ type CustomDomainRequest struct {
 	Domain        *string `json:"domain,omitempty"`
 	EnvironmentID *int64  `json:"environment_id,omitempty"`
 	RedirectTo    *string `json:"redirect_to,omitempty"`
-	StatusCode    *int64  `json:"status_code,omitempty"`
-	Branch        *string `json:"branch,omitempty"`
-	ServiceName   *string `json:"service_name,omitempty"`
+	// StatusCode: null clears it on Temps from 2026-11-28 on; older servers
+	// keep it.
+	StatusCode  Nullable[int64] `json:"status_code,omitzero"`
+	Branch      *string         `json:"branch,omitempty"`
+	ServiceName *string         `json:"service_name,omitempty"`
 }
 
 // CreateCustomDomain adds a custom domain to a project.
@@ -83,7 +85,9 @@ type WebhookRequest struct {
 	URL     *string   `json:"url,omitempty"`
 	Events  *[]string `json:"events,omitempty"`
 	Enabled *bool     `json:"enabled,omitempty"`
-	Secret  *string   `json:"secret,omitempty"`
+	// Secret: null removes it on Temps from 2026-11-28 on; older servers
+	// keep it.
+	Secret Nullable[string] `json:"secret,omitzero"`
 }
 
 // CreateWebhook creates a project webhook.

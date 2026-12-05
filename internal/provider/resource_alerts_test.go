@@ -302,9 +302,17 @@ resource "temps_notification_route" "bad" {
 const alertAddr = "temps_error_alert_rule.burst"
 
 func alertConfig(h *harness, cooldown int, errorType string) string {
+	return alertConfigEnv(h, cooldown, errorType, true)
+}
+
+// alertConfigEnv is alertConfig, filtered on production when env is set.
+func alertConfigEnv(h *harness, cooldown int, errorType string, env bool) string {
 	et := ""
 	if errorType != "" {
 		et = fmt.Sprintf("error_type = %q", errorType)
+	}
+	if env {
+		et += "\n  environment_id = data.temps_environment.production.id"
 	}
 	return h.config(h.projectConfig("alerts") + fmt.Sprintf(`
 resource "temps_error_alert_rule" "burst" {
@@ -312,7 +320,6 @@ resource "temps_error_alert_rule" "burst" {
   name             = "burst"
   trigger_type     = "frequency"
   trigger_config   = jsonencode({ window_minutes = 60, count = 100 })
-  environment_id   = data.temps_environment.production.id
   priority         = "Critical"
   cooldown_minutes = %d
   %s
@@ -334,11 +341,21 @@ func alertSteps(h *harness) []resource.TestStep {
 			ConfigPlanChecks: expectAction(alertAddr, plancheck.ResourceActionUpdate),
 			Check:            resource.TestCheckResourceAttr(alertAddr, "cooldown_minutes", "5"),
 		},
-		// Temps cannot remove the error type filter, so the rule is replaced.
+		// Removing a filter removes it in place.
 		{
 			Config:           alertConfig(h, 5, ""),
-			ConfigPlanChecks: expectAction(alertAddr, plancheck.ResourceActionDestroyBeforeCreate),
+			ConfigPlanChecks: expectAction(alertAddr, plancheck.ResourceActionUpdate),
 			Check:            resource.TestCheckNoResourceAttr(alertAddr, "error_type"),
+		},
+		{
+			Config:           alertConfigEnv(h, 5, "", false),
+			ConfigPlanChecks: expectAction(alertAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.TestCheckNoResourceAttr(alertAddr, "environment_id"),
+		},
+		{
+			Config:           alertConfigEnv(h, 5, "TypeError", true),
+			ConfigPlanChecks: expectAction(alertAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.TestCheckResourceAttr(alertAddr, "error_type", "TypeError"),
 		},
 		{
 			ResourceName: alertAddr, ImportState: true, ImportStateVerify: true,
@@ -357,6 +374,20 @@ func (h *harness) alertRulesDestroyed() resource.TestCheckFunc {
 func TestUnitErrorAlertRule(t *testing.T) {
 	h := unitHarness(t)
 	h.run(alertSteps(h), h.alertRulesDestroyed())
+}
+
+// A server before 2026-11-28 keeps a filter sent as null: the apply says
+// so, and the next plan still shows the removal.
+func TestUnitErrorAlertRuleFilterKeptByOldServer(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.x.legacyClears = true
+	var id string
+	h.run([]resource.TestStep{
+		{Config: alertConfig(h, 5, "TypeError"), ConfigPlanChecks: emptyPlanAfterApply(), Check: sameID(alertAddr, &id)},
+		{Config: alertConfigEnv(h, 5, "", false), ExpectError: regexp.MustCompile(`(?s)still has its environment filter and error type filter.*2026-11-28`)},
+		{Config: alertConfigEnv(h, 5, "", false), PlanOnly: true, ExpectNonEmptyPlan: true},
+		{Config: alertConfig(h, 5, "TypeError"), PlanOnly: true, Check: sameID(alertAddr, &id)},
+	}, h.alertRulesDestroyed())
 }
 
 func TestAccErrorAlertRule(t *testing.T) {

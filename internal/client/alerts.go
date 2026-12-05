@@ -137,18 +137,18 @@ type ErrorAlertRule struct {
 	Enabled              bool            `json:"enabled"`
 }
 
-// ErrorAlertRuleRequest creates or updates an error alert rule. Temps ignores
-// a null environment_filter or error_level_filter on update: neither can be
-// removed in place.
+// ErrorAlertRuleRequest creates or updates an error alert rule. On update,
+// a null environment_filter or error_level_filter removes the filter on Temps
+// from 2026-11-28 on; older servers ignore it.
 type ErrorAlertRuleRequest struct {
-	Name                 string          `json:"name"`
-	TriggerType          string          `json:"trigger_type"`
-	TriggerConfig        json.RawMessage `json:"trigger_config"`
-	EnvironmentFilter    *int64          `json:"environment_filter,omitempty"`
-	ErrorLevelFilter     *string         `json:"error_level_filter,omitempty"`
-	NotificationPriority string          `json:"notification_priority"`
-	CooldownMinutes      int64           `json:"cooldown_minutes"`
-	Enabled              bool            `json:"enabled"`
+	Name                 string           `json:"name"`
+	TriggerType          string           `json:"trigger_type"`
+	TriggerConfig        json.RawMessage  `json:"trigger_config"`
+	EnvironmentFilter    Nullable[int64]  `json:"environment_filter,omitzero"`
+	ErrorLevelFilter     Nullable[string] `json:"error_level_filter,omitzero"`
+	NotificationPriority string           `json:"notification_priority"`
+	CooldownMinutes      int64            `json:"cooldown_minutes"`
+	Enabled              bool             `json:"enabled"`
 }
 
 // CreateErrorAlertRule creates an error alert rule.

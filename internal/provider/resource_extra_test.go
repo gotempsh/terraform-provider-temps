@@ -59,10 +59,15 @@ func customDomainSteps(h *harness) []resource.TestStep {
 			Check:            resource.TestCheckResourceAttr(customDomainAddr, "status_code", "308"),
 		},
 		{
-			// The API cannot clear a status code, so removing it replaces the domain.
+			// Removing the status code clears it in place.
 			Config:           customDomainConfig(h, `redirect_to = "https://www.example.com"`),
-			ConfigPlanChecks: expectAction(customDomainAddr, plancheck.ResourceActionReplace),
+			ConfigPlanChecks: expectAction(customDomainAddr, plancheck.ResourceActionUpdate),
 			Check:            resource.TestCheckNoResourceAttr(customDomainAddr, "status_code"),
+		},
+		{
+			Config:           customDomainConfig(h, `redirect_to = "https://www.example.com"`+"\n  status_code = 302"),
+			ConfigPlanChecks: expectAction(customDomainAddr, plancheck.ResourceActionUpdate),
+			Check:            resource.TestCheckResourceAttr(customDomainAddr, "status_code", "302"),
 		},
 		{
 			Config:           customDomainConfig(h, ""),
@@ -87,6 +92,19 @@ func TestUnitCustomDomain(t *testing.T) {
 func TestAccCustomDomain(t *testing.T) {
 	h := accHarness(t)
 	h.run(customDomainSteps(h), h.customDomainsDestroyed())
+}
+
+// A server before 2026-11-28 keeps a status code sent as null: the apply
+// says so, and the next plan still shows the removal.
+func TestUnitCustomDomainStatusCodeKeptByOldServer(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.x.legacyClears = true
+	redirect := `redirect_to = "https://www.example.com"`
+	h.run([]resource.TestStep{
+		{Config: customDomainConfig(h, redirect+"\n  status_code = 308"), ConfigPlanChecks: emptyPlanAfterApply()},
+		{Config: customDomainConfig(h, redirect), ExpectError: regexp.MustCompile(`(?s)still redirects with status 308.*2026-11-28`)},
+		{Config: customDomainConfig(h, redirect), PlanOnly: true, ExpectNonEmptyPlan: true},
+	}, h.customDomainsDestroyed())
 }
 
 func TestUnitCustomDomainValidation(t *testing.T) {
@@ -118,6 +136,21 @@ resource "temps_webhook" "deploys" {
 }`, h.name("deploys"), body)
 }
 
+// A server before 2026-11-28 keeps the secret when sent null: the apply
+// says so, and the next plan still shows the removal.
+func TestUnitWebhookSecretKeptByOldServer(t *testing.T) {
+	h := unitHarness(t)
+	h.fake.x.legacyClears = true
+	withSecret := webhookConfig(h, `events = ["deployment.failed"]`+"\n  secret = \"0123456789abcdef-signing\"")
+	without := webhookConfig(h, `events = ["deployment.failed"]`)
+	h.run([]resource.TestStep{
+		{Config: withSecret, ConfigPlanChecks: emptyPlanAfterApply()},
+		{Config: without, ExpectError: regexp.MustCompile(`(?s)still has its signing secret.*2026-11-28.*-replace`)},
+		{Config: without, PlanOnly: true, ExpectNonEmptyPlan: true},
+		{Config: withSecret, PlanOnly: true},
+	}, nil)
+}
+
 func webhookSteps(h *harness) []resource.TestStep {
 	return []resource.TestStep{
 		{
@@ -137,10 +170,13 @@ func webhookSteps(h *harness) []resource.TestStep {
 			Check:            resource.TestCheckResourceAttr(webhookAddr, "enabled", "false"),
 		},
 		{
-			// A secret cannot be removed in place.
+			// Removing the secret removes it in place.
 			Config:           webhookConfig(h, `events = ["deployment.failed"]`),
-			ConfigPlanChecks: expectAction(webhookAddr, plancheck.ResourceActionReplace),
-			Check:            resource.TestCheckResourceAttr(webhookAddr, "has_secret", "false"),
+			ConfigPlanChecks: expectAction(webhookAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(webhookAddr, "has_secret", "false"),
+				resource.TestCheckNoResourceAttr(webhookAddr, "secret"),
+			),
 		},
 		{
 			Config: h.config(`data "temps_webhook_event_types" "all" {}`),

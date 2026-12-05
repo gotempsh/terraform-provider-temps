@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -93,14 +94,11 @@ func (r *errorAlertRuleResource) Schema(_ context.Context, _ resource.SchemaRequ
 					"(`jsonencode({ count = 100, window_minutes = 60 })`); `user_count` needs `threshold`; the others take `{}`.",
 				Validators: []validator.String{jsonString{}}},
 			"environment_id": schema.Int64Attribute{Optional: true,
-				MarkdownDescription: "Only fire for errors in this environment of the project. Removing it replaces the rule.",
-				PlanModifiers: []planmodifier.Int64{int64planmodifier.RequiresReplaceIf(removedInt64,
-					"Temps cannot remove the environment filter in place.", "Temps cannot remove the environment filter in place.")}},
+				MarkdownDescription: "Only fire for errors in this environment of the project. " + removeFilterInPlace},
 			"error_type": schema.StringAttribute{Optional: true,
 				MarkdownDescription: "Only fire for errors of this type, compared without case, for example `TypeError`. " +
-					"Removing it replaces the rule.",
-				Validators:    []validator.String{notBlank{}},
-				PlanModifiers: []planmodifier.String{stringRequiresReplaceWhenRemoved("Temps cannot remove the error type filter in place.")}},
+					removeFilterInPlace,
+				Validators: []validator.String{notBlank{}}},
 			"priority": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("High"),
 				MarkdownDescription: "Notification priority: `Low`, `Normal`, `High` (the default) or `Critical`.",
 				Validators:          []validator.String{stringvalidator.OneOf("Low", "Normal", "High", "Critical")}},
@@ -113,9 +111,8 @@ func (r *errorAlertRuleResource) Schema(_ context.Context, _ resource.SchemaRequ
 	}
 }
 
-func removedInt64(_ context.Context, req planmodifier.Int64Request, resp *int64planmodifier.RequiresReplaceIfFuncResponse) {
-	resp.RequiresReplace = !req.StateValue.IsNull() && req.PlanValue.IsNull()
-}
+const removeFilterInPlace = "Removing it removes the filter in place on Temps from 2026-11-28 on; older servers keep it, " +
+	"and the apply fails saying so."
 
 func (r *errorAlertRuleResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var cfg errorAlertRuleModel
@@ -165,7 +162,7 @@ func (m *errorAlertRuleModel) request() client.ErrorAlertRuleRequest {
 	return client.ErrorAlertRuleRequest{
 		Name: m.Name.ValueString(), TriggerType: m.TriggerType.ValueString(),
 		TriggerConfig:     json.RawMessage(m.TriggerConfig.ValueString()),
-		EnvironmentFilter: int64Ptr(m.EnvironmentID), ErrorLevelFilter: strPtr(m.ErrorType),
+		EnvironmentFilter: client.ValueOf(int64Ptr(m.EnvironmentID)), ErrorLevelFilter: client.ValueOf(strPtr(m.ErrorType)),
 		NotificationPriority: m.Priority.ValueString(), CooldownMinutes: m.CooldownMinutes.ValueInt64(),
 		Enabled: m.Enabled.ValueBool(),
 	}
@@ -223,13 +220,36 @@ func (r *errorAlertRuleResource) Update(ctx context.Context, req resource.Update
 		resp.Diagnostics.AddError("Invalid temps_error_alert_rule ID", err.Error())
 		return
 	}
-	rule, err := r.client.UpdateErrorAlertRule(ctx, plan.ProjectID.ValueInt64(), id, plan.request())
+	body := plan.request()
+	removeEnv := plan.EnvironmentID.IsNull() && !state.EnvironmentID.IsNull()
+	removeType := plan.ErrorType.IsNull() && !state.ErrorType.IsNull()
+	if removeEnv {
+		body.EnvironmentFilter = client.Null[int64]()
+	}
+	if removeType {
+		body.ErrorLevelFilter = client.Null[string]()
+	}
+	rule, err := r.client.UpdateErrorAlertRule(ctx, plan.ProjectID.ValueInt64(), id, body)
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to update error alert rule "+formatID(id), err, errorAlertRulePermissions)
 		return
 	}
 	plan.fromAPI(rule)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	// A server before 2026-11-28 ignores the nulls and keeps the filters;
+	// state now holds them, so the next plan tries again.
+	var kept []string
+	if removeEnv && !plan.EnvironmentID.IsNull() {
+		kept = append(kept, "environment filter")
+	}
+	if removeType && !plan.ErrorType.IsNull() {
+		kept = append(kept, "error type filter")
+	}
+	if len(kept) > 0 {
+		resp.Diagnostics.AddError("Temps kept the alert rule's filter",
+			fmt.Sprintf("Error alert rule %d still has its %s: removing a filter in place needs a Temps server from 2026-11-28 on. "+
+				"Upgrade Temps, or replace the rule with terraform apply -replace.", id, strings.Join(kept, " and ")))
+	}
 }
 
 func (r *errorAlertRuleResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

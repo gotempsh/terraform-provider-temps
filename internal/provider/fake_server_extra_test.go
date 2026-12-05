@@ -50,6 +50,10 @@ type fakeExtra struct {
 	// legacyIPRevision has no IP access policy revisions, like releases
 	// before 2026-11-28.
 	legacyIPRevision bool
+	// legacyClears ignores null for a webhook secret, error alert rule
+	// filters and a custom domain status code, like releases before
+	// 2026-11-28, which cannot clear them in place.
+	legacyClears bool
 	// ipSavedElsewhere makes the next IP access save find the policy saved
 	// again since it was read.
 	ipSavedElsewhere bool
@@ -131,7 +135,7 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 			problem(w, 400, "Invalid Domain", fmt.Sprintf("Environment %d does not belong to project %d", *req.EnvironmentID, pid))
 			return
 		}
-		d := &client.CustomDomain{ID: f.nextID(), ProjectID: pid, Domain: name, RedirectTo: req.RedirectTo, StatusCode: req.StatusCode,
+		d := &client.CustomDomain{ID: f.nextID(), ProjectID: pid, Domain: name, RedirectTo: req.RedirectTo, StatusCode: req.StatusCode.Ptr(),
 			Branch: req.Branch, ServiceName: req.ServiceName, Status: "pending"}
 		d.Environment = &struct {
 			ID   int64  `json:"id"`
@@ -179,8 +183,11 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		clear(&d.RedirectTo, req.RedirectTo)
 		clear(&d.Branch, req.Branch)
 		clear(&d.ServiceName, req.ServiceName)
-		if req.StatusCode != nil { // like Temps, there is no way to clear it
-			d.StatusCode = req.StatusCode
+		switch {
+		case req.StatusCode.Ptr() != nil:
+			d.StatusCode = req.StatusCode.Ptr()
+		case req.StatusCode.IsNull() && !x.legacyClears: // Temps from 2026-11-28 clears it
+			d.StatusCode = nil
 		}
 		writeJSON(w, 200, d)
 	})
@@ -206,8 +213,8 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		var req client.WebhookRequest
 		_ = decode(r, &req)
 		wh := &fakeWebhook{w: client.Webhook{ID: f.nextID(), ProjectID: pid, URL: *req.URL, Events: *req.Events, Enabled: req.Enabled == nil || *req.Enabled}}
-		if req.Secret != nil {
-			wh.secret, wh.w.HasSecret = *req.Secret, true
+		if v := req.Secret.Ptr(); v != nil {
+			wh.secret, wh.w.HasSecret = *v, true
 		}
 		x.webhooks[wh.w.ID] = wh
 		writeJSON(w, 201, wh.w)
@@ -241,8 +248,11 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		if req.Enabled != nil {
 			wh.w.Enabled = *req.Enabled
 		}
-		if req.Secret != nil {
-			wh.secret, wh.w.HasSecret = *req.Secret, true
+		switch {
+		case req.Secret.Ptr() != nil:
+			wh.secret, wh.w.HasSecret = *req.Secret.Ptr(), true
+		case req.Secret.IsNull() && !x.legacyClears: // Temps from 2026-11-28 removes it
+			wh.secret, wh.w.HasSecret = "", false
 		}
 		writeJSON(w, 200, wh.w)
 	})

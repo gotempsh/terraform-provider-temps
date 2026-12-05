@@ -52,7 +52,7 @@ resource "temps_custom_domain" "apex" {
 - `branch` (String) Git branch whose preview this domain serves.
 - `redirect_to` (String) Redirect every request to this URL instead of serving the environment.
 - `service_name` (String) Docker Compose service the domain routes to. Only meaningful for Docker Compose projects.
-- `status_code` (Number) HTTP status of the redirect: 301, 302, 303, 307 or 308. Requires `redirect_to`. The API cannot clear it, so removing it replaces the domain.
+- `status_code` (Number) HTTP status of the redirect: 301, 302, 303, 307 or 308. Requires `redirect_to`. Removing it clears it in place on Temps from 2026-11-28 on; older servers keep it, and the apply fails saying so.
 
 ### Read-Only
 
