@@ -609,6 +609,18 @@ func (f *fakeTemps) extraRoutes(h func(string, func(http.ResponseWriter, *http.R
 		a.Role = req.Role
 		writeJSON(w, 201, a)
 	})
+	h("GET /api/projects/{pid}/access/{team}", func(w http.ResponseWriter, r *http.Request) {
+		if x.legacyAccess { // the route only has DELETE: a bare 405
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		a, ok := x.access[fmt.Sprintf("%d/%d", pathID(r, "pid"), pathID(r, "team"))]
+		if !ok {
+			problem(w, 404, "Resource Not Found", "Project "+r.PathValue("pid")+" has no access grant for team "+r.PathValue("team"))
+			return
+		}
+		writeJSON(w, 200, a)
+	})
 	h("PATCH /api/projects/{pid}/access/{team}", func(w http.ResponseWriter, r *http.Request) {
 		if x.legacyAccess { // no such route: a bare 405
 			w.WriteHeader(http.StatusMethodNotAllowed)

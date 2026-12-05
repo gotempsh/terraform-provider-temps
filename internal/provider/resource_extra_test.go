@@ -682,6 +682,29 @@ func (h *harness) teamsDestroyed() resource.TestCheckFunc {
 func TestUnitTeam(t *testing.T) {
 	h := unitHarness(t)
 	h.run(teamSteps(h), h.teamsDestroyed())
+	// A grant is read on its own, not by listing the project's grants.
+	single, lists := h.accessReads()
+	if single == 0 || lists != 0 {
+		t.Fatalf("got %d single-grant and %d list reads, want only single-grant reads", single, lists)
+	}
+}
+
+// accessReads counts the GETs of one grant and of a project's grant list.
+func (h *harness) accessReads() (single, lists int) {
+	h.fake.with(func() {
+		for _, r := range h.fake.requests {
+			if !strings.HasPrefix(r, "GET /api/projects/") {
+				continue
+			}
+			switch {
+			case strings.HasSuffix(r, "/access"):
+				lists++
+			case strings.Contains(r, "/access/"):
+				single++
+			}
+		}
+	})
+	return single, lists
 }
 
 func TestAccTeam(t *testing.T) {
@@ -708,6 +731,10 @@ func TestUnitTeamLegacyAccessServer(t *testing.T) {
 	})
 	if patches == 0 || posts < 3 {
 		t.Fatalf("got %d PATCH and %d POST access requests, want the PATCH tried and the role changed by POST", patches, posts)
+	}
+	// They have no single-grant GET either: the list is read instead.
+	if _, lists := h.accessReads(); lists == 0 {
+		t.Fatal("no grant list was read on a server without the single-grant GET")
 	}
 }
 

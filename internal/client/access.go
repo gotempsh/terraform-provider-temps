@@ -167,9 +167,19 @@ func (c *Client) ListProjectAccess(ctx context.Context, projectID int64) ([]Proj
 	return out, c.do(ctx, http.MethodGet, idPath("/projects/%d/access", projectID), nil, nil, &out)
 }
 
-// GetProjectAccess finds one team's grant on a project. The API has no
-// single-grant GET, so it filters the list; a missing grant is a 404 APIError.
+// GetProjectAccess reads one team's grant on a project, with
+// GET /projects/{id}/access/{team_id} (Temps from 2026-11-28 on). Older
+// servers have no such route, so the list is filtered there. A missing grant
+// is a 404 APIError either way.
 func (c *Client) GetProjectAccess(ctx context.Context, projectID, teamID int64) (*ProjectAccess, error) {
+	var a ProjectAccess
+	err := c.do(ctx, http.MethodGet, idPath("/projects/%d/access/%d", projectID, teamID), nil, nil, &a)
+	if !IsUnsupported(err) {
+		if err != nil {
+			return nil, err
+		}
+		return &a, nil
+	}
 	all, err := c.ListProjectAccess(ctx, projectID)
 	if err != nil {
 		return nil, err
