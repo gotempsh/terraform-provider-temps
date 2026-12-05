@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 const projectAddr = "temps_project.web"
@@ -183,5 +185,65 @@ resource "temps_project" "web" {
   build_command = "make"
 }`),
 		ExpectError: regexp.MustCompile(`preset is required with build settings`),
+	}}, nil)
+}
+
+// Temps derives project_type from the preset, so changing the preset in
+// place must plan project_type as unknown rather than keep the old value.
+func TestUnitProjectPresetChange(t *testing.T) {
+	h := unitHarness(t)
+	cfg := func(preset, settings string) string {
+		return h.config(`
+resource "temps_project" "web" {
+  name        = "web"
+  source_type = "docker_image"
+  preset      = %q
+  %s
+}`, preset, settings)
+	}
+	h.run([]resource.TestStep{
+		{
+			Config:           cfg("vite", `output_dir = "dist"`),
+			ConfigPlanChecks: emptyPlanAfterApply(),
+			Check:            resource.TestCheckResourceAttr(projectAddr, "project_type", "static"),
+		},
+		{
+			Config: cfg("dockerfile", `dockerfile_path = "Dockerfile.prod"`),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(projectAddr, plancheck.ResourceActionUpdate),
+					plancheck.ExpectUnknownValue(projectAddr, tfjsonpath.New("project_type")),
+				},
+				PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+			},
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(projectAddr, "project_type", "server"),
+				resource.TestCheckResourceAttr(projectAddr, "dockerfile_path", "Dockerfile.prod"),
+			),
+		},
+		{ // unrelated change: project_type stays known
+			Config: cfg("dockerfile", `dockerfile_path = "Dockerfile"`),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectKnownValue(projectAddr, tfjsonpath.New("project_type"), knownvalue.StringExact("server")),
+				},
+			},
+		},
+	}, nil)
+}
+
+// Temps drops build settings the preset has no field for, so the provider
+// refuses them instead of failing after apply with an inconsistent result.
+func TestUnitProjectPresetSettingNotUsed(t *testing.T) {
+	h := unitHarness(t)
+	h.run([]resource.TestStep{{
+		Config: h.config(`
+resource "temps_project" "web" {
+  name          = "web"
+  source_type   = "docker_image"
+  preset        = "dockerfile"
+  build_command = "make"
+}`),
+		ExpectError: regexp.MustCompile(`(?s)Setting not used by preset dockerfile.*only\s+` + "`dockerfile_path`"),
 	}}, nil)
 }

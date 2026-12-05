@@ -250,7 +250,7 @@ func (f *fakeTemps) routes() http.Handler {
 				pc = *req.PresetConfig
 				pc.Preset = *req.Preset
 			}
-			p.PresetConfig = &pc
+			p.PresetConfig = fakeSavePreset(p, pc)
 		}
 		ad := req.AutomaticDeploy != nil && *req.AutomaticDeploy
 		p.DeploymentConfig = client.DeploymentConfig{ExposedPort: req.ExposedPort, AutomaticDeploy: &ad}
@@ -312,7 +312,7 @@ func (f *fakeTemps) routes() http.Handler {
 				pc = *req.PresetConfig
 				pc.Preset = *req.Preset
 			}
-			p.PresetConfig = &pc
+			p.PresetConfig = fakeSavePreset(p, pc)
 		}
 		writeJSON(w, 200, p)
 	})
@@ -1346,4 +1346,21 @@ func mergeEnv(cur map[string]string, update any) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// fakeSavePreset saves a preset configuration like Temps does: the project
+// type follows the preset, and settings the preset has no field for are
+// dropped. Only the presets the tests use are modelled.
+func fakeSavePreset(p *client.Project, pc client.PresetConfig) *client.PresetConfig {
+	switch pc.Preset {
+	case "vite", "docusaurus", "rsbuild", "react":
+		p.ProjectType = "static"
+		pc.BuildContext, pc.DockerfilePath = nil, nil
+	case "dockerfile":
+		p.ProjectType = "server"
+		pc.BuildCommand, pc.InstallCommand, pc.OutputDir = nil, nil, nil
+	default:
+		p.ProjectType = "server"
+	}
+	return &pc
 }
